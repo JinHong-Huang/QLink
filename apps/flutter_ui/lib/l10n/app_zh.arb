@@ -1,0 +1,387 @@
+{
+  "@@locale": "zh",
+  "navHome": "主页",
+  "navDevices": "设备列表",
+  "navPresent": "屏幕演示",
+  "navSettings": "设置",
+  "fabAddDevice": "新增远程设备",
+  "devicesPageTitle": "设备列表",
+  "devicesPageSubtitle": "实时在线监测、一键远控、交互式 SSH 终端、文件传输与双向剪切板",
+  "homeHostTitle": "本机被控中心",
+  "homeHostSubtitle": "启动本机被控服务并生成限时或永久快速连接码，安全分享给主控端",
+  "appSubtitle": "QUIC 远控 · 文件 · SSH",
+  "statusLanOnly": "仅局域网模式",
+  "statusPublicReady": "公网穿透已配置",
+  "statusPresenting": "演示中",
+  "themeDay": "白天",
+  "themeNight": "夜晚",
+  "themeSystem": "跟随系统",
+  "labelTarget": "目标设备 ID、IP 地址 或 ql:// 连接码",
+  "hintTarget": "例如 482-910-374、192.168.1.20:21116 或粘贴 ql://...",
+  "btnPasteQlUri": "粘贴 ql:// 连接码",
+  "qlParsedBanner": "✓ 已自动解析 ql:// 快速连接码（设备与 256-bit PIN 就绪）",
+  "qlInvalidToast": "剪贴板中未检测到有效的 ql:// 连接码",
+  "labelLanHint": "局域网直连地址（可选）",
+  "trustNewCertLabel": "信任并覆盖新证书（仅在对方重置证书后勾选）",
+  "labelPassword": "连接 PIN（64位SHA-256-密码）",
+  "hintConnectionPin": "粘贴被控端完整 PIN（64位SHA-256证书指纹-至少14位密码）",
+  "hintSecretOrPin": "输入最新 ≥14位准入密码，或粘贴完整连接 PIN",
+  "labelPinnedCert": "已钉选 256-bit 证书指纹 (SHA-256)",
+  "btnClearCertPin": "更换证书",
+  "dialogPromptPinTitle": "输入准入密码 / 连接 PIN",
+  "dialogPromptPinSubtitle": "无白名单免密：每次连接均校验 256-bit 证书与当前有效准入密码（HMAC-SHA256 零明文）",
+  "pinValidSummary": "✓ 256-bit 证书指纹 + {secretLen} 位准入密码有效",
+  "@pinValidSummary": {
+    "placeholders": {
+      "secretLen": {
+        "type": "int"
+      }
+    }
+  },
+  "modeQuicEncrypted": "QUIC 加密",
+  "modeQuicPlain": "QUIC 无加密",
+  "plainWarning": "无加密 QUIC（零加解密开销，保留 RFC 9221 Datagram 与拥塞控制），建议仅用于受信任内网。",
+  "btnStartControl": "远程桌面控制",
+  "btnStopControl": "停止远程控制",
+  "sectionLiveControl": "远程控制实时画质与策略",
+  "sectionLivePresent": "正在屏幕演示",
+  "btnExpandPanel": "展开面板",
+  "livePolicyTitle": "画质与帧率策略（运行中实时可调）",
+  "metricFps": "实时帧率",
+  "metricLatency": "网络延迟",
+  "metricQuality": "当前画质",
+  "metricSpeed": "实时网速",
+  "metricTraffic": "消耗流量",
+  "metricStrategy": "当前策略",
+  "presetAuto": "✨ 自动最佳",
+  "presetOriginal": "🎯 原画高清",
+  "presetHighFps": "⚡ 1080p 高刷",
+  "presetEco": "🪶 480p 省流",
+  "qualityAuto": "✨ 自动画质",
+  "btnFiles": "文件传输",
+  "btnTerminal": "SSH 终端",
+  "btnClipboard": "双向剪切板",
+  "btnScanLan": "扫描局域网",
+  "sectionSavedDevices": "我的远程设备",
+  "btnRefreshAll": "刷新在线状态",
+  "btnAddDevice": "新增连接设备",
+  "menuSearchFilter": "搜索与筛选",
+  "menuViewLogs": "查看连接日志",
+  "btnSaveOnly": "仅保存卡片",
+  "btnConnectNow": "立即远程控制",
+  "labelMoreOptions": "备注与分组（可选）",
+  "btnTuneStrategy": "调策略",
+  "btnPin": "置顶卡片",
+  "btnUnpin": "取消置顶",
+  "emptyDevicesTitle": "还没有远程设备",
+  "emptyDevicesSubtitle": "新增连接设备即可一键远控并自动保存为卡片，也可扫描同网段局域网主机",
+  "onlineCount": "{count} 台在线",
+  "@onlineCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "permSummary": "访问权限 ({on}/{total})",
+  "@permSummary": {
+    "placeholders": {
+      "on": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "filterAll": "全部",
+  "filterOnline": "在线",
+  "filterLan": "局域网发现",
+  "hintSearchDevice": "搜索备注、主机名、IP 或设备 ID...",
+  "statusOnline": "在线",
+  "statusAuthFailed": "在线 · 验证未通过",
+  "statusOffline": "离线",
+  "statusChecking": "测速中",
+  "errBadSecret": "密码错误或已轮换过期",
+  "errCertMismatch": "256-bit 证书指纹不匹配",
+  "errMissingPin": "主机在线，请填写连接 PIN",
+  "btnUpdatePin": "更新 PIN / 密码",
+  "btnRetest": "重测",
+  "osMacos": "macOS",
+  "osWindows": "Windows",
+  "osLinux": "Linux",
+  "osUnknown": "未知系统",
+  "routeLan": "局域网直连",
+  "routePunch": "NAT 打洞",
+  "routeRelay": "公网中转",
+  "qualExcellent": "极佳",
+  "qualGood": "良好",
+  "qualFair": "一般",
+  "qualPoor": "较差",
+  "qualUnknown": "待测速",
+  "btnSpeedTest": "测速",
+  "btnProbeTest": "测试连接",
+  "btnProbing": "正在探测...",
+  "offlineHint": "连接不通或已离线",
+  "uncheckedHint": "尚未探测，点击测试连通性",
+  "dialogEditDevice": "编辑远程设备",
+  "labelRemark": "备注名称（如：我的苹果）",
+  "labelHostname": "主机名（如：macmini）",
+  "labelNotes": "详细备注",
+  "labelGroup": "分组标签（如：教室、办公室）",
+  "labelRememberPass": "记住准入密码（重连仍每次 HMAC 验证）",
+  "labelPinDevice": "置顶该设备卡片",
+  "labelTitlePreview": "卡片标题预览",
+  "btnSave": "保存",
+  "btnCancel": "取消",
+  "btnDelete": "删除设备",
+  "btnSaveCard": "直连并保存",
+  "emptyLanDevices": "暂未扫描到同网段设备，可点击「扫描局域网」或点击右下角按钮直接添加。",
+  "sectionLinkTrace": "连接链路与日志",
+  "sectionHost": "本机被控设置",
+  "hostRunning": "被控服务运行中",
+  "hostStarting": "正在启动...",
+  "hostStopped": "被控服务未启动",
+  "btnStartHost": "启动本机被控",
+  "btnStopHost": "停止被控服务",
+  "btnRetryFreePort": "换空闲端口启动",
+  "labelLocalDevice": "本机设备",
+  "labelPublicIp": "公网 IP",
+  "publicIpNone": "没有",
+  "labelLanIp": "局域网 IP",
+  "btnCopyQuickCode": "复制快速连接码",
+  "quickCodeHelper": "点击选择有效期（1小时 / 1天 / 1周 / 1个月 / 永久）",
+  "dialogQuickCodeTitle": "选择快速连接码有效期",
+  "dialogQuickCodeSubtitle": "每次生成独立高熵快速连接码，到期自动失效，不暴露原始密码与 PIN",
+  "ttl1h": "1 小时",
+  "ttl1hDesc": "临时协助推荐 · 1 小时后自动失效",
+  "ttl1d": "1 天",
+  "ttl1dDesc": "24 小时内有效",
+  "ttl7d": "1 周",
+  "ttl7dDesc": "7 天内有效 · 适合短期协作与课程",
+  "ttl30d": "1 个月",
+  "ttl30dDesc": "30 天内有效 · 适合月度常用设备",
+  "ttlPerm": "永久有效",
+  "ttlPermDesc": "适合本人常用设备 · 吊销或重置证书前一直有效",
+  "quickInviteCopiedToast": "已复制「{deviceName}」的连接邀请（有效期：{ttl}）",
+  "@quickInviteCopiedToast": {
+    "placeholders": {
+      "deviceName": {
+        "type": "String"
+      },
+      "ttl": {
+        "type": "String"
+      }
+    }
+  },
+  "quickCodeFailedToast": "生成快速连接码失败，请重试",
+  "activeCodesHint": "已签发 {count} 个有效连接码",
+  "@activeCodesHint": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "btnRevokeCodes": "吊销全部连接码",
+  "revokeCodesTitle": "确认吊销全部已签发连接码？",
+  "revokeCodesDesc": "此前复制的所有有效期（含永久）快速连接码将立即失效，已保存的远端设备需重新获取连接码。确认继续？",
+  "revokeCodesDoneToast": "已吊销全部快速连接码",
+  "btnResetCert": "重置本机证书",
+  "resetCertTitle": "确认重置本机 Ed25519 证书？",
+  "resetCertDesc": "将重新生成本机 256-bit 证书与私钥，所有设备此前保存的旧连接 PIN 将立即失效。确认继续？",
+  "labelHostPort": "UDP 监听端口",
+  "permInput": "允许远程键鼠控制",
+  "permClipboard": "允许双向剪切板同步",
+  "permFile": "允许文件上传与下载",
+  "permTerminal": "允许 SSH / PTY 终端与穿透",
+  "permPlaintext": "允许无加密 QUIC 直连",
+  "copiedToast": "已复制到剪贴板",
+  "presentTitle": "屏幕演示（教师 → 学生）",
+  "presentSubtitle": "打开窗口演示本机屏幕给单台或多台学生机，支持窗口模式与全屏强制模式",
+  "presentStepMode": "学生端展示模式",
+  "modeWindowedTitle": "窗口模式",
+  "modeWindowedDesc": "学生端以可缩放普通窗口打开，方便边看边跟着实操",
+  "modeFullscreenTitle": "全屏强制模式",
+  "modeFullscreenDesc": "学生端置顶全屏锁屏展示，专注观看教师演示",
+  "presentStepSources": "演示源（单选 / 多选拼接）",
+  "multiStitch": "多源拼接",
+  "presentStepTargets": "目标学生",
+  "singleSelect": "单选",
+  "multiSelect": "多选",
+  "selectAll": "全选",
+  "clearAll": "取消全选",
+  "hintAddTarget": "添加学生 IP:Port 或设备 ID",
+  "btnAdd": "添加",
+  "labelPresenterName": "演示者名称",
+  "optMulticast": "多台同网段用 UDP 组播",
+  "optTeacherPreview": "打开本机预览窗",
+  "fpsAuto": "✨ 自动帧率",
+  "fpsUnlimited": "不限帧率 (原生高刷)",
+  "clarityAuto": "✨ 自动画质",
+  "clarityOriginal": "原画",
+  "clarity4k": "4K 极清",
+  "clarity2k": "2K 超清",
+  "clarity1080p": "1080p 高清",
+  "clarity720p": "720p 准清",
+  "clarity480p": "480p 标清",
+  "clarity360p": "360p 极省流",
+  "autoAbrHint": "✨ 智能自适应已启用：实时监测延迟与吞吐，在 360p 极省流 ~ 原画、15 ~ 120fps 间无闪烁切换最佳档位",
+  "btnStartPresent": "开始屏幕演示",
+  "btnStopPresent": "停止屏幕演示",
+  "presentLogs": "演示运行日志",
+  "labelRemoteDir": "远端目录路径",
+  "btnBrowse": "浏览",
+  "clipLocalTitle": "本机剪切板",
+  "clipRemoteTitle": "远端剪切板",
+  "btnReadLocal": "读取本机",
+  "btnPushToRemote": "推送到远端 →",
+  "btnPullFromRemote": "← 从远端拉取",
+  "btnWriteLocal": "写入本机",
+  "btnStartClipSync": "开启实时双向同步",
+  "btnStopClipSync": "停止实时同步",
+  "termConnecting": "正在建立 QUIC PTY 交互式终端...",
+  "termConnected": "已连接",
+  "termDisconnected": "已断开",
+  "termReconnect": "重连",
+  "termClear": "清屏",
+  "termPaste": "粘贴",
+  "termCopySel": "复制选中",
+  "termFooterHint": "直接键入命令 · 支持 Tab 补全 / ↑↓ 历史 / Ctrl+C / vim / top",
+  "filesParentDir": "上级目录",
+  "filesUpload": "上传文件",
+  "filesDownload": "下载",
+  "filesLocalPath": "本机文件路径",
+  "filesRemoteName": "远端保存路径",
+  "filesEmpty": "该目录为空",
+  "btnClose": "关闭",
+  "settingsTitle": "系统与网络设置",
+  "settingsSubtitle": "自定义外观主题、多语言、自建公网打洞/中继服务器与一键分享码",
+  "sectionAppearance": "外观与语言",
+  "labelThemeMode": "界面主题",
+  "labelLanguage": "显示语言",
+  "langSystemTitle": "跟随系统",
+  "langSystemDesc": "自动匹配系统语言",
+  "sectionPublicServer": "自建公网 Server（NAT 打洞与盲中继）",
+  "publicServerDesc": "不填时仅走局域网直连；填写后，当直连 IP 超时或用设备 ID 连接时，自动通过此服务器双向打洞，打洞失败可回退至端到端加密中继。",
+  "labelRvAddr": "公网 Server 地址 (host:port)",
+  "labelRvKey": "服务器访问 Key（可选）",
+  "optAllowRelay": "打洞失败时允许回退公网盲中继",
+  "optAllowRelayDesc": "QUIC 加密模式下中继仅转发密文，无法窥探画面、文件或 SSH",
+  "btnSaveSettings": "保存配置并生成分享码",
+  "sectionShareCode": "一键分享 / 导入配置码 (qlink://...)",
+  "btnImportCode": "导入配置码",
+  "btnCopy": "复制",
+  "sectionAbout": "底层内核架构",
+  "btnSaveAndRetest": "保存并重测",
+  "errMissingPinTargets": "以下目标缺少有效的 256-bit 连接 PIN，请先在设备卡片中添加/更新：{targets}",
+  "@errMissingPinTargets": {
+    "placeholders": {
+      "targets": {
+        "type": "String"
+      }
+    }
+  },
+  "invalidShareCodeToast": "无效的 qlink:// 配置分享码",
+  "fpsMaxShort": "不限",
+  "strategyManual": "🎛️ 手动策略",
+  "presentTargetsCount": "{count} 台目标",
+  "@presentTargetsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "emptyFilteredDevices": "没有符合筛选条件的设备",
+  "sourcePrimaryScreen": "主屏幕 (Screen 0)",
+  "sourceSecondaryScreen": "副屏幕 (Screen 1)",
+  "sourceSyntheticPattern": "内置演示测试画面 (免权限)",
+  "metricLossPct": "丢包 {pct}%",
+  "@metricLossPct": {
+    "placeholders": {
+      "pct": {
+        "type": "String"
+      }
+    }
+  },
+  "menuCopyAddress": "复制地址",
+  "menuCopyDeviceId": "复制设备 ID ({deviceId})",
+  "@menuCopyDeviceId": {
+    "placeholders": {
+      "deviceId": {
+        "type": "String"
+      }
+    }
+  },
+  "menuCopyCertFp": "复制 256-bit 证书指纹 ({shortFp}…)",
+  "@menuCopyCertFp": {
+    "placeholders": {
+      "shortFp": {
+        "type": "String"
+      }
+    }
+  },
+  "tooltipPastePinOrQl": "粘贴 PIN / ql://",
+  "groupPresetLab": "教室",
+  "groupPresetOffice": "办公室",
+  "groupPresetPersonal": "个人",
+  "groupPresetServer": "服务器",
+  "labelSecretOrFullPin": "最新准入密码 / 完整 PIN",
+  "labelSecretFullPinOrQl": "最新准入密码 / 完整 PIN / ql://",
+  "labelFullPinOrQl": "完整 PIN 或 ql:// 连接码",
+  "errSecretCtrlChars": "准入密码不能包含控制字符或换行符",
+  "errSecretOuterSpaces": "准入密码首尾不能包含空白字符",
+  "errSecretTooShort": "准入密码至少需要 {minLen} 个字符（当前 {actualLen} 位）",
+  "@errSecretTooShort": {
+    "placeholders": {
+      "minLen": {
+        "type": "int"
+      },
+      "actualLen": {
+        "type": "int"
+      }
+    }
+  },
+  "errPinEmpty": "请输入完整连接 PIN（64位SHA-256证书指纹-至少14位密码）",
+  "errPinCertMismatch": "安全告警：256-bit 证书指纹与该设备已钉选的证书不匹配！",
+  "errPinInvalidFormat": "连接 PIN 格式无效：需为 <完整64位SHA-256指纹>-<至少{minLen}位密码>",
+  "@errPinInvalidFormat": {
+    "placeholders": {
+      "minLen": {
+        "type": "int"
+      }
+    }
+  },
+  "shareValidWithExpiry": "{ttlLabel}（至 {expiryTime} 失效）",
+  "@shareValidWithExpiry": {
+    "placeholders": {
+      "ttlLabel": {
+        "type": "String"
+      },
+      "expiryTime": {
+        "type": "String"
+      }
+    }
+  },
+  "shareInviteMessage": "【QLink 远程连接】\n设备：{deviceName}\n有效期：{validLine}\n连接码：{qlUri}\n将本消息直接粘贴到 QLink 即可远程控制我啦！",
+  "@shareInviteMessage": {
+    "placeholders": {
+      "deviceName": {
+        "type": "String"
+      },
+      "validLine": {
+        "type": "String"
+      },
+      "qlUri": {
+        "type": "String"
+      }
+    }
+  },
+  "errQlMissingScheme": "快速连接码必须包含 ql:// 链接",
+  "errQlMissingTarget": "ql:// 连接码缺少目标设备 ID 或地址",
+  "errQlInvalidTargetEncoding": "ql:// 目标地址编码无效",
+  "errQlInvalidParamEncoding": "ql:// 参数编码无效",
+  "errQlInvalidPinEncoding": "ql:// PIN 编码无效",
+  "errQlMissingPinParam": "ql:// 连接码缺少 pin 参数"
+}

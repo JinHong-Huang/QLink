@@ -1,0 +1,19 @@
+[package]
+name = "qlink-file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+qlink-net.workspace = true
+qlink-proto.workspace = true
+quinn.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zstd.workspace = true

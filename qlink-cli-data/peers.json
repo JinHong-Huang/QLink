@@ -1,0 +1,13 @@
+{
+  "peers": {
+    "536-503-174": {
+      "device_id": "536-503-174",
+      "name": "appledeMac-mini",
+      "cert_fingerprint": "6fc5b583b642192ed4f8ea71c98a23908660538e22cb0a48a22248f8ec1f7e94",
+      "last_lan_addrs": [
+        "192.168.3.15:21116"
+      ],
+      "last_seen_unix": 1796809457
+    }
+  }
+}

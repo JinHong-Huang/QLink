@@ -1,0 +1,235 @@
+name: Build & Package QLink (Windows & Linux AMD64)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows-amd64:
+    name: Windows AMD64 (x86_64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install NASM for OpenH264 AVX2/SSE SIMD
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            $nasmDir = "C:\Program Files\NASM"
+            if (Test-Path $nasmDir) {
+              Add-Content -Path $env:GITHUB_PATH -Value $nasmDir
+              $env:PATH = "$nasmDir;$env:PATH"
+            }
+          }
+          nasm -v
+
+      - name: Setup Flutter stable (x64)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          architecture: x64
+          cache: true
+
+      - name: Build Rust release binaries
+        run: cargo build --workspace --release
+
+      - name: Run Rust unit & E2E tests
+        run: cargo test --workspace
+
+      - name: Analyze, test & build Flutter Windows Desktop UI
+        working-directory: apps/flutter_ui
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build windows --release
+
+      - name: Package Windows AMD64 archives (.zip)
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/qlink-desktop-windows-amd64 | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/qlink-cli-windows-amd64 | Out-Null
+
+          # Full Desktop GUI bundle (qlink_ui.exe + Flutter DLLs + data/ + Rust binaries side-by-side)
+          Copy-Item -Recurse -Force apps/flutter_ui/build/windows/x64/runner/Release/* dist/qlink-desktop-windows-amd64/
+          foreach ($bin in @("qlink-agent.exe", "qlink-cli.exe", "qlink-rendezvous.exe")) {
+            Copy-Item -Force "target/release/$bin" dist/qlink-desktop-windows-amd64/
+            Copy-Item -Force "target/release/$bin" dist/qlink-cli-windows-amd64/
+          }
+
+          @"
+          QLink Desktop (Windows AMD64)
+          =============================
+          1. Double-click qlink_ui.exe to launch the graphical client & host agent.
+          2. Standalone CLI/Server binaries included in this folder:
+             - qlink-agent.exe      : Headless remote-control & presentation host daemon
+             - qlink-cli.exe        : Remote control, presentation, file transfer, SSH/PTY CLI
+             - qlink-rendezvous.exe : Self-hosted STUN / NAT hole-punch / blind UDP relay server
+          3. First run on Windows Firewall: allow UDP port 21116 & 21117 on private/public networks.
+          "@ | Set-Content -Encoding UTF8 dist/qlink-desktop-windows-amd64/README.txt
+
+          Compress-Archive -Path dist/qlink-desktop-windows-amd64/* -DestinationPath dist/qlink-desktop-windows-amd64.zip -Force
+          Compress-Archive -Path dist/qlink-cli-windows-amd64/* -DestinationPath dist/qlink-cli-windows-amd64.zip -Force
+          Get-ChildItem dist/*.zip
+
+      - name: Upload Windows AMD64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: qlink-windows-amd64
+          path: |
+            dist/qlink-desktop-windows-amd64.zip
+            dist/qlink-cli-windows-amd64.zip
+          if-no-files-found: error
+
+  build-linux-amd64:
+    name: Linux AMD64 (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies (GTK3 + NASM)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libgtk-3-dev \
+            liblzma-dev \
+            nasm
+          nasm -v
+
+      - name: Setup Rust stable (x86_64-unknown-linux-gnu)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Flutter stable (x64)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          architecture: x64
+          cache: true
+
+      - name: Build Rust release binaries
+        run: cargo build --workspace --release
+
+      - name: Run Rust unit & E2E tests
+        run: cargo test --workspace
+
+      - name: Analyze, test & build Flutter Linux Desktop UI
+        working-directory: apps/flutter_ui
+        run: |
+          flutter config --enable-linux-desktop
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build linux --release
+
+      - name: Package Linux AMD64 archives (.tar.gz)
+        run: |
+          mkdir -p dist/qlink-desktop-linux-amd64 dist/qlink-cli-linux-amd64
+
+          # Full Desktop GUI bundle (qlink_ui + lib/ + data/ + Rust binaries side-by-side)
+          cp -a apps/flutter_ui/build/linux/x64/release/bundle/. dist/qlink-desktop-linux-amd64/
+          for bin in qlink-agent qlink-cli qlink-rendezvous; do
+            cp -a "target/release/$bin" dist/qlink-desktop-linux-amd64/
+            cp -a "target/release/$bin" dist/qlink-cli-linux-amd64/
+          done
+
+          cat <<'EOF' > dist/qlink-desktop-linux-amd64/run-qlink.sh
+          #!/usr/bin/env bash
+          set -euo pipefail
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export QLINK_BIN_DIR="$DIR"
+          exec "$DIR/qlink_ui" "$@"
+          EOF
+          chmod +x dist/qlink-desktop-linux-amd64/run-qlink.sh
+
+          cat <<'EOF' > dist/qlink-desktop-linux-amd64/README.txt
+          QLink Desktop (Linux AMD64)
+          ===========================
+          1. Run ./run-qlink.sh (or ./qlink_ui) to launch the graphical client & host agent.
+          2. Standalone CLI/Server binaries included in this folder:
+             - qlink-agent      : Headless remote-control & presentation host daemon
+             - qlink-cli        : Remote control, presentation, file transfer, SSH/PTY CLI
+             - qlink-rendezvous : Self-hosted STUN / NAT hole-punch / blind UDP relay server
+          3. Desktop capture & clipboard notes:
+             - X11: native pure-Rust MIT-SHM capture & XTEST input built-in (install xclip/xsel for clipboard).
+             - Wayland: install grim (capture), wl-clipboard (clipboard), and ydotool (input).
+          EOF
+
+          tar -C dist -czf dist/qlink-desktop-linux-amd64.tar.gz qlink-desktop-linux-amd64
+          tar -C dist -czf dist/qlink-cli-linux-amd64.tar.gz qlink-cli-linux-amd64
+          ls -lh dist/*.tar.gz
+
+      - name: Upload Linux AMD64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: qlink-linux-amd64
+          path: |
+            dist/qlink-desktop-linux-amd64.tar.gz
+            dist/qlink-cli-linux-amd64.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows-amd64, build-linux-amd64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: qlink-windows-amd64
+          path: release-assets
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: qlink-linux-amd64
+          path: release-assets
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

@@ -1,0 +1,64 @@
+import Cocoa
+import FlutterMacOS
+import desktop_multi_window
+
+class MainFlutterWindow: NSWindow {
+  override func awakeFromNib() {
+    let flutterViewController = FlutterViewController()
+    let windowFrame = self.frame
+    self.contentViewController = flutterViewController
+    self.setFrame(windowFrame, display: true)
+
+    RegisterGeneratedPlugins(registry: flutterViewController)
+    registerQlinkWindowChannel(controller: flutterViewController)
+
+    FlutterMultiWindowPlugin.setOnWindowCreatedCallback { controller in
+      RegisterGeneratedPlugins(registry: controller)
+      registerQlinkWindowChannel(controller: controller)
+    }
+
+    super.awakeFromNib()
+  }
+}
+
+private func registerQlinkWindowChannel(controller: FlutterViewController) {
+  let channel = FlutterMethodChannel(
+    name: "qlink/window",
+    binaryMessenger: controller.engine.binaryMessenger
+  )
+  channel.setMethodCallHandler { [weak controller] call, result in
+    DispatchQueue.main.async {
+      guard let window = controller?.view.window else {
+        result(nil)
+        return
+      }
+      let args = call.arguments as? [String: Any]
+      switch call.method {
+      case "setTitle":
+        if let title = args?["title"] as? String {
+          window.title = title
+        }
+        result(nil)
+      case "setSize":
+        let w = (args?["width"] as? NSNumber)?.doubleValue ?? 800
+        let h = (args?["height"] as? NSNumber)?.doubleValue ?? 600
+        let center = (args?["center"] as? NSNumber)?.boolValue ?? false
+        window.setContentSize(NSSize(width: w, height: h))
+        if center {
+          window.center()
+        }
+        result(nil)
+      case "focus":
+        window.makeKeyAndOrderFront(nil)
+        window.setIsVisible(true)
+        NSApp.activate(ignoringOtherApps: true)
+        result(nil)
+      case "close":
+        window.close()
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+}

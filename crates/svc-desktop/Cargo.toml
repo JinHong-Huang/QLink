@@ -1,0 +1,37 @@
+[package]
+name = "qlink-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["lite-media", "h264-sw"]
+lite-media = []
+hw-media = []
+h264-sw = ["dep:openh264"]
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+image.workspace = true
+openh264 = { workspace = true, optional = true }
+parking_lot.workspace = true
+qlink-classroom.workspace = true
+qlink-net.workspace = true
+qlink-proto.workspace = true
+quinn.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+x11rb.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true

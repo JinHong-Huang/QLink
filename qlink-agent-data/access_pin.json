@@ -1,0 +1,8 @@
+{
+  "policy": "hourly",
+  "secret": "sg5AZJ29TpKN22Q8",
+  "created_at_unix": 1796889459,
+  "expires_at_unix": 1796893059,
+  "prev_secret": "QKJAKCQaEKBZXXFc",
+  "prev_grace_until_unix": 1796889519
+}

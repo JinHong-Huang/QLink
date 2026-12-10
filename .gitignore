@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+*.pdb
+.DS_Store
+legacy-go/dist
+legacy-go/bin
+apps/flutter_ui/build
+apps/flutter_ui/.dart_tool
+apps/flutter_ui/.flutter-plugins*
+data/
