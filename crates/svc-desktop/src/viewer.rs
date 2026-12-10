@@ -9,7 +9,7 @@
 //! - Live Zero-Flicker Strategy Panel (`POST /policy`) + PLI keyframe trigger (`POST /keyframe`) + Input (`POST /input`).
 
 use std::net::SocketAddr;
-use std::process::{Child, Stdio};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -133,11 +133,13 @@ struct Inner {
     input_tx: Mutex<Option<mpsc::UnboundedSender<InputEvent>>>,
     keyframe_tx: Mutex<Option<mpsc::UnboundedSender<()>>>,
     closed_tx: Mutex<Option<mpsc::UnboundedSender<()>>>,
+    ready_tx: Mutex<Option<mpsc::UnboundedSender<()>>>,
     has_viewer_connected: AtomicBool,
     active_streams: AtomicUsize,
     last_heartbeat_ms: AtomicU64,
     close_signaled: AtomicBool,
     close_notified: AtomicBool,
+    ready_signaled: AtomicBool,
     auto_open: bool,
 }
 
@@ -196,11 +198,13 @@ impl LocalViewerServer {
             input_tx: Mutex::new(None),
             keyframe_tx: Mutex::new(None),
             closed_tx: Mutex::new(None),
+            ready_tx: Mutex::new(None),
             has_viewer_connected: AtomicBool::new(false),
             active_streams: AtomicUsize::new(0),
             last_heartbeat_ms: AtomicU64::new(0),
             close_signaled: AtomicBool::new(false),
             close_notified: AtomicBool::new(false),
+            ready_signaled: AtomicBool::new(false),
             auto_open,
         });
 
@@ -296,6 +300,10 @@ impl LocalViewerServer {
         *self.inner.closed_tx.lock() = tx;
     }
 
+    pub fn set_first_frame_handler(&self, tx: Option<mpsc::UnboundedSender<()>>) {
+        *self.inner.ready_tx.lock() = tx;
+    }
+
     pub fn set_theme(&self, theme: &str) {
         self.inner.status.write().theme = normalize_viewer_theme(theme);
     }
@@ -363,6 +371,7 @@ impl LocalViewerServer {
         self.inner.has_viewer_connected.store(false, Ordering::SeqCst);
         self.inner.close_signaled.store(false, Ordering::SeqCst);
         self.inner.close_notified.store(false, Ordering::SeqCst);
+        self.inner.ready_signaled.store(false, Ordering::SeqCst);
 
         if self.inner.auto_open {
             self.kill_spawned_window();
@@ -411,6 +420,7 @@ impl LocalViewerServer {
         self.inner.has_viewer_connected.store(false, Ordering::SeqCst);
         self.inner.close_signaled.store(false, Ordering::SeqCst);
         self.inner.close_notified.store(false, Ordering::SeqCst);
+        self.inner.ready_signaled.store(false, Ordering::SeqCst);
 
         if self.inner.auto_open {
             self.kill_spawned_window();
@@ -766,6 +776,22 @@ async fn handle_http(mut stream: TcpStream, inner: Arc<Inner>) -> Result<()> {
                 }
             });
         }
+        ("POST", "/ready") => {
+            inner.has_viewer_connected.store(true, Ordering::SeqCst);
+            touch_client_heartbeat(&inner);
+            if !inner.ready_signaled.swap(true, Ordering::SeqCst) {
+                if let Some(ref tx) = *inner.ready_tx.lock() {
+                    let _ = tx.send(());
+                }
+            }
+            let resp = br#"{"ok":true}"#;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                resp.len()
+            );
+            stream.write_all(hdr.as_bytes()).await?;
+            stream.write_all(resp).await?;
+        }
         ("POST", "/policy") => {
             let allowed = inner.status.read().allow_policy_control;
             if !allowed {
@@ -1012,91 +1038,8 @@ async fn write_mjpeg_part<W: tokio::io::AsyncWrite + Unpin>(
 }
 
 pub fn launch_viewer_window(url: &str, mode: PresentDisplayMode) -> Option<Child> {
-    let profile_dir = std::env::temp_dir().join(format!("qlink-viewer-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&profile_dir);
-
-    let chromium_candidates: &[&str] = if cfg!(target_os = "macos") {
-        &[
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        ]
-    } else if cfg!(target_os = "windows") {
-        &[
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        ]
-    } else {
-        &["chromium", "chromium-browser", "google-chrome", "microsoft-edge"]
-    };
-
-    for bin in chromium_candidates {
-        let mut cmd = std::process::Command::new(bin);
-        cmd.arg(format!("--user-data-dir={}", profile_dir.display()))
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg("--disable-background-networking")
-            .arg("--disable-component-update")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(target_os = "linux")]
-        {
-            cmd.arg("--enable-gpu-rasterization")
-                .arg("--ignore-gpu-blocklist")
-                .arg("--enable-zero-copy")
-                .arg("--enable-features=VaapiVideoDecoder,VaapiVideoDecodeLinuxGL");
-        }
-        match mode {
-            PresentDisplayMode::Windowed => {
-                cmd.arg(format!("--app={url}"))
-                    .arg("--window-size=1360,860");
-            }
-            PresentDisplayMode::FullscreenLocked => {
-                cmd.arg("--kiosk")
-                    .arg("--start-fullscreen")
-                    .arg(format!("--app={url}"));
-            }
-        }
-        if let Ok(child) = cmd.spawn() {
-            return Some(child);
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(url)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()
-    }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        let _ = (url, mode);
-        None
-    }
+    let _ = (url, mode);
+    None
 }
 
 const VIEWER_HTML: &str = r#"<!doctype html>
@@ -1205,7 +1148,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 100%; height: 100%; background: var(--bg-canvas); color: var(--ink-body);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif;
     overflow: hidden; transition: background-color .18s ease, color .18s ease;
   }
   .shell { display: flex; flex-direction: column; width: 100%; height: 100%; }
@@ -1226,16 +1169,16 @@ const VIEWER_HTML: &str = r#"<!doctype html>
   .metric {
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 8px;
     background: var(--bg-metric); border: 1px solid var(--border-metric);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace; font-size: 11.5px;
   }
-  .metric-k { color: var(--ink-secondary); font-family: system-ui, sans-serif; font-size: 11px; }
+  .metric-k { color: var(--ink-secondary); font-family: "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif; font-size: 11px; }
   .metric-v { color: var(--ink-primary); font-weight: 700; }
   .metric-good { color: var(--good); }
   .metric-warn { color: var(--warn); }
   .metric-bad { color: var(--bad); }
   .metric-strat {
     background: var(--strat-bg); border-color: var(--strat-border);
-    color: var(--strat-fg); font-family: system-ui, sans-serif; font-weight: 600;
+    color: var(--strat-fg); font-family: "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif; font-weight: 600;
   }
   .btn {
     background: var(--bg-btn); color: var(--ink-primary); border: 1px solid var(--border-btn); border-radius: 8px;
@@ -1308,7 +1251,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
   .chip.sel { background: var(--chip-sel-bg); border-color: var(--chip-sel-border); color: var(--chip-sel-fg); }
   .slider-row { display: flex; align-items: center; gap: 8px; }
   .slider-row input[type="range"] { flex: 1; accent-color: var(--brand-btn); cursor: pointer; }
-  .q-val { min-width: 44px; text-align: right; font-family: ui-monospace, monospace; font-weight: 700; color: var(--ink-primary); font-size: 12px; }
+  .q-val { min-width: 44px; text-align: right; font-family: ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace; font-weight: 700; color: var(--ink-primary); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -1433,6 +1376,13 @@ const VIEWER_HTML: &str = r#"<!doctype html>
   let streamActive = true;
   let sentCloseBeacon = false;
   let activeSinceMs = 0;
+  let readyNotified = false;
+
+  function notifyViewerReady() {
+    if (readyNotified) return;
+    readyNotified = true;
+    fetch('/ready', { method: 'POST' }).catch(() => {});
+  }
 
   const darkMediaQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function applyTheme(pref) {
@@ -1469,6 +1419,11 @@ const VIEWER_HTML: &str = r#"<!doctype html>
   const stageEl = document.getElementById('stage');
   const canvasEl = document.getElementById('screenCanvas');
   const imgEl = document.getElementById('screenImg');
+  imgEl.addEventListener('load', () => {
+    if (streamActive && imgEl.style.display === 'block') {
+      notifyViewerReady();
+    }
+  });
   let nativePixelMode = false;
   let stageW = stageEl.clientWidth || window.innerWidth;
   let stageH = stageEl.clientHeight || (window.innerHeight - 48);
@@ -1679,6 +1634,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
       imgEl.style.display = 'none';
       const ov = document.getElementById('statusOverlay');
       if (ov) ov.style.display = 'none';
+      notifyViewerReady();
     }
   }
 
@@ -2297,6 +2253,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
 
         if (canvasShown || imgEl.style.display === 'block') {
           statusOverlay.style.display = 'none';
+          notifyViewerReady();
         } else if (st.error_message) {
           statusOverlay.style.display = 'flex';
           statusCard.className = 'status-card is-error';
@@ -2313,6 +2270,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
           } else {
             statusHint.style.display = 'none';
           }
+          notifyViewerReady();
         } else if (Date.now() - activeSinceMs >= 6000) {
           statusOverlay.style.display = 'flex';
           statusCard.className = 'status-card is-warn';
@@ -2338,6 +2296,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
         }
       } else {
         activeSinceMs = 0;
+        readyNotified = false;
         document.getElementById('statusOverlay').style.display = 'none';
         clearPendingVideoFrame();
         canvasShown = false;
@@ -2469,5 +2428,58 @@ mod tests {
         .await;
         assert!(st_ok.contains(r#""error_code":"""#));
         assert!(st_ok.contains(r#""error_message":"""#));
+    }
+
+    #[tokio::test]
+    async fn viewer_ready_signal_fires_once_per_session_and_resets_on_restart() {
+        let viewer = LocalViewerServer::start(0, false).await.unwrap();
+        let (ready_tx, mut ready_rx) = mpsc::unbounded_channel::<()>();
+        viewer.set_first_frame_handler(Some(ready_tx));
+        viewer.start_remote_control("rc-ready-1".into(), "MacMini".into(), "QUIC-TLS".into());
+
+        let port: u16 = viewer
+            .url()
+            .trim_start_matches("http://127.0.0.1:")
+            .trim_end_matches('/')
+            .parse()
+            .unwrap();
+
+        let r1 = http_req(
+            port,
+            "POST /ready HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(r1.contains("200 OK"));
+        tokio::time::timeout(Duration::from_secs(1), ready_rx.recv())
+            .await
+            .expect("POST /ready must signal first frame")
+            .unwrap();
+
+        // Duplicate POST /ready within same session must not re-fire
+        let r2 = http_req(
+            port,
+            "POST /ready HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(r2.contains("200 OK"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), ready_rx.recv())
+                .await
+                .is_err(),
+            "duplicate POST /ready must be deduplicated"
+        );
+
+        // Starting a new remote control session resets ready_signaled
+        viewer.start_remote_control("rc-ready-2".into(), "MacMini".into(), "QUIC-TLS".into());
+        let r3 = http_req(
+            port,
+            "POST /ready HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(r3.contains("200 OK"));
+        tokio::time::timeout(Duration::from_secs(1), ready_rx.recv())
+            .await
+            .expect("new session must allow POST /ready again")
+            .unwrap();
     }
 }

@@ -364,8 +364,7 @@ class PresentPage extends StatelessWidget {
                   if (previewUrl != null)
                     SelectableText(
                       previewUrl!,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
+                      style: QlinkFonts.mono(
                         fontSize: 12,
                         color: p.brand,
                       ),
@@ -397,8 +396,7 @@ class PresentPage extends StatelessWidget {
                 ),
                 child: SelectableText(
                   logs.isEmpty ? '—' : logs.join('\n'),
-                  style: TextStyle(
-                    fontFamily: 'monospace',
+                  style: QlinkFonts.mono(
                     fontSize: 12,
                     color: p.inkPrimary,
                   ),

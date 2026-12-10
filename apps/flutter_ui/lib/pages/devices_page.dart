@@ -37,6 +37,7 @@ class DevicesPage extends StatefulWidget {
 
   // Remote Control active state (used for card highlight & stop action)
   final bool controlling;
+  final bool controlLaunching;
 
   // Screen Presentation
   final VoidCallback onOpenPresentation;
@@ -76,6 +77,7 @@ class DevicesPage extends StatefulWidget {
     required this.onEditDevice,
     required this.onDeleteDevice,
     required this.controlling,
+    this.controlLaunching = false,
     required this.onOpenPresentation,
     required this.onStopPresentation,
     required this.presenting,
@@ -153,8 +155,7 @@ class _DevicesPageState extends State<DevicesPage> {
                         padding: const EdgeInsets.only(bottom: 3),
                         child: Text(
                           ph,
-                          style: TextStyle(
-                            fontFamily: 'monospace',
+                          style: QlinkFonts.mono(
                             fontSize: 12,
                             color: p.brand,
                           ),
@@ -164,8 +165,7 @@ class _DevicesPageState extends State<DevicesPage> {
                   ],
                   SelectableText(
                     widget.consoleLog,
-                    style: TextStyle(
-                      fontFamily: 'monospace',
+                    style: QlinkFonts.mono(
                       fontSize: 12,
                       color: p.inkPrimary,
                       height: 1.45,
@@ -299,8 +299,7 @@ class _DevicesPageState extends State<DevicesPage> {
                         summary,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: 'monospace',
+                        style: QlinkFonts.mono(
                           fontSize: 11.5,
                           color: p.inkSecondary,
                         ),
@@ -647,26 +646,33 @@ class _DevicesPageState extends State<DevicesPage> {
                   runSpacing: spacing,
                   children: [
                     for (final dev in filtered)
-                      SizedBox(
-                        width: cardWidth,
-                        child: RemoteDeviceCard(
-                          device: dev,
-                          isControlling: widget.controlling &&
-                              (widget.controllingTarget == dev.connectTarget ||
-                                  widget.controllingTarget == dev.deviceId ||
-                                  widget.controllingTarget == dev.address),
-                          onControl: () => widget.onControlDevice(dev),
-                          onSpeedTest: () => widget.onSpeedTestDevice(dev),
-                          onUpdatePin: () => widget.onUpdatePinDevice(dev),
-                          onFiles: () => widget.onFilesDevice(dev),
-                          onTerminal: () => widget.onTerminalDevice(dev),
-                          onClipboard: () => widget.onClipboardDevice(dev),
-                          onPresent: () => widget.onPresentDevice(dev),
-                          onTogglePin: () => widget.onTogglePinDevice(dev),
-                          onEdit: () => widget.onEditDevice(dev),
-                          onDelete: () => widget.onDeleteDevice(dev),
-                          onCopyText: (txt) => _copy(context, txt),
-                        ),
+                      Builder(
+                        builder: (_) {
+                          final isTarget =
+                              widget.controllingTarget == dev.connectTarget ||
+                              widget.controllingTarget == dev.deviceId ||
+                              widget.controllingTarget == dev.address;
+                          return SizedBox(
+                            width: cardWidth,
+                            child: RemoteDeviceCard(
+                              device: dev,
+                              isControlling: widget.controlling && isTarget,
+                              isControlLaunching:
+                                  widget.controlLaunching && isTarget,
+                              onControl: () => widget.onControlDevice(dev),
+                              onSpeedTest: () => widget.onSpeedTestDevice(dev),
+                              onUpdatePin: () => widget.onUpdatePinDevice(dev),
+                              onFiles: () => widget.onFilesDevice(dev),
+                              onTerminal: () => widget.onTerminalDevice(dev),
+                              onClipboard: () => widget.onClipboardDevice(dev),
+                              onPresent: () => widget.onPresentDevice(dev),
+                              onTogglePin: () => widget.onTogglePinDevice(dev),
+                              onEdit: () => widget.onEditDevice(dev),
+                              onDelete: () => widget.onDeleteDevice(dev),
+                              onCopyText: (txt) => _copy(context, txt),
+                            ),
+                          );
+                        },
                       ),
                   ],
                 );
@@ -813,8 +819,7 @@ class _DevicesPageState extends State<DevicesPage> {
                       const SizedBox(height: 8),
                       Text(
                         '${peer.address} · ID ${peer.deviceId}',
-                        style: TextStyle(
-                          fontFamily: 'monospace',
+                        style: QlinkFonts.mono(
                           fontSize: 11.5,
                           color: p.inkSecondary,
                         ),

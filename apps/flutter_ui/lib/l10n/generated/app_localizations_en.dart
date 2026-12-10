@@ -126,6 +126,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get btnStartControl => 'Remote Control';
 
   @override
+  String get btnStartingControl => 'Opening...';
+
+  @override
   String get btnStopControl => 'Stop Control';
 
   @override

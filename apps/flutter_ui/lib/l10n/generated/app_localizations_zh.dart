@@ -120,6 +120,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get btnStartControl => '远程桌面控制';
 
   @override
+  String get btnStartingControl => '正在打开窗口...';
+
+  @override
   String get btnStopControl => '停止远程控制';
 
   @override

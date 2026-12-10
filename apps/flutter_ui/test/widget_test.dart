@@ -717,7 +717,7 @@ void main() {
   );
 
   testWidgets(
-    'ToolWindowPayload roundtrips all 3 tool types and QlinkToolWindowApp renders standalone OS window pages',
+    'ToolWindowPayload roundtrips all 4 tool types and QlinkToolWindowApp renders standalone OS window pages',
     (tester) async {
       tester.view.physicalSize = const Size(1100, 720);
       tester.view.devicePixelRatio = 1.0;
@@ -759,6 +759,9 @@ void main() {
           title: 'QLink Tool',
           width: w,
           height: h,
+          initialFps: 120,
+          initialWidth: 1920,
+          initialQuality: 85,
         );
         final encoded = payload.encode();
         final decoded = ToolWindowPayload.tryDecode(encoded);
@@ -771,6 +774,9 @@ void main() {
         expect(decoded.settings.rendezvous, 'rv.example.com:21115');
         expect(decoded.themeMode, ThemeMode.dark);
         expect(decoded.locale, const Locale('en'));
+        expect(decoded.initialFps, 120);
+        expect(decoded.initialWidth, 1920);
+        expect(decoded.initialQuality, 85);
         expect(
           decoded.isSingleInstancePerDevice,
           kind != ToolWindowKind.terminal,
@@ -794,6 +800,9 @@ void main() {
             expect(find.byType(DeviceClipboardWindowPage), findsOneWidget);
             expect(find.text('Local Clipboard'), findsOneWidget);
             expect(find.text('Remote Clipboard'), findsOneWidget);
+          case ToolWindowKind.remoteDesktop:
+            expect(find.byType(DeviceRemoteDesktopWindowPage), findsOneWidget);
+            expect(find.text('Remote Desktop Standby'), findsOneWidget);
         }
       }
     },
@@ -1132,4 +1141,76 @@ void main() {
       expect(recheckCalls, 1);
     },
   );
+
+  testWidgets(
+    'RemoteDeviceCard shows launching spinner and disables duplicate taps while opening remote window',
+    (tester) async {
+      final dev = RemoteDevice(
+        id: 'launch-1',
+        hostname: 'Mac Studio',
+        address: '192.168.10.20:21116',
+        deviceId: '444-555-666',
+        osType: 'macos',
+        osArch: 'aarch64',
+        onlineState: DeviceOnlineState.online,
+        linkType: LinkRouteType.lanDirect,
+        rttMs: 1.5,
+      );
+      var controlTaps = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: buildQlinkTheme(Brightness.light),
+          home: Scaffold(
+            body: SizedBox(
+              width: 380,
+              child: RemoteDeviceCard(
+                device: dev,
+                isControlling: false,
+                isControlLaunching: true,
+                onControl: () => controlTaps++,
+                onSpeedTest: () {},
+                onUpdatePin: () {},
+                onFiles: () {},
+                onTerminal: () {},
+                onClipboard: () {},
+                onPresent: () {},
+                onTogglePin: () {},
+                onEdit: () {},
+                onDelete: () {},
+                onCopyText: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('正在打开窗口...'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      final btnFinder = find.ancestor(
+        of: find.text('正在打开窗口...'),
+        matching: find.byType(FilledButton),
+      );
+      expect(tester.getSize(btnFinder).height, greaterThanOrEqualTo(40.0));
+      await tester.tap(find.text('正在打开窗口...'));
+      await tester.pump();
+      expect(controlTaps, 0);
+    },
+  );
+
+  test('QlinkFonts & buildQlinkTheme configure cross-platform CJK and monospace font fallbacks', () {
+    expect(QlinkFonts.uiFallback, isNotEmpty);
+    expect(QlinkFonts.monoFamily, isNotEmpty);
+    expect(QlinkFonts.monoFallback, isNotEmpty);
+
+    final light = buildQlinkTheme(Brightness.light);
+    expect(light.textTheme.bodyMedium?.fontFamilyFallback, isNotEmpty);
+
+    final mono = QlinkFonts.mono(fontSize: 12);
+    expect(mono.fontFamily, QlinkFonts.monoFamily);
+    expect(mono.fontFamilyFallback, QlinkFonts.monoFallback);
+  });
 }

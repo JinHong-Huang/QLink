@@ -7,6 +7,7 @@
 
 #include "flutter/generated_plugin_registrant.h"
 #include "desktop_multi_window/desktop_multi_window_plugin.h"
+#include "qlink_linux_remote.h"
 
 #include <cstring>
 
@@ -66,6 +67,15 @@ static void qlink_window_method_call_cb(FlMethodChannel* channel,
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
     } else if (strcmp(method, "focus") == 0) {
       gtk_window_present(window);
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+    } else if (strcmp(method, "toggleFullscreen") == 0) {
+      GdkWindow* gdk_win = gtk_widget_get_window(GTK_WIDGET(window));
+      if (gdk_win != nullptr &&
+          (gdk_window_get_state(gdk_win) & GDK_WINDOW_STATE_FULLSCREEN) != 0) {
+        gtk_window_unfullscreen(window);
+      } else {
+        gtk_window_fullscreen(window);
+      }
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
     } else if (strcmp(method, "close") == 0) {
       gtk_window_close(window);
@@ -163,11 +173,13 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
   register_qlink_window_channel(FL_PLUGIN_REGISTRY(view));
+  register_qlink_desktop_remote(FL_PLUGIN_REGISTRY(view));
 
   desktop_multi_window_plugin_set_window_created_callback(
       [](FlPluginRegistry* registry) {
         fl_register_plugins(registry);
         register_qlink_window_channel(registry);
+        register_qlink_desktop_remote(registry);
       });
 
   gtk_widget_grab_focus(GTK_WIDGET(view));

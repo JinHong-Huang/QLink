@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -158,6 +159,7 @@ void main() {
             session: fake,
             title: 'macmini',
             initialPeerOs: 'macos',
+            desktopMode: false,
           ),
         ),
       );
@@ -216,6 +218,7 @@ void main() {
             session: fake,
             title: 'macmini',
             initialPeerOs: 'macos',
+            desktopMode: false,
           ),
         ),
       );
@@ -237,6 +240,95 @@ void main() {
       fake.errorMessage.value = null;
       await tester.pump();
       expect(find.text('无法获取远端画面'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'RemoteDesktopPage desktop mode renders desktop HUD, forwards hover/click/wheel, and triggers onFirstFrame',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fake = FakeRemoteControlSession();
+      int firstFrameCalls = 0;
+      int fullscreenCalls = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildQlinkTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: RemoteDesktopPage(
+            session: fake,
+            title: 'macmini',
+            initialPeerOs: 'macos',
+            desktopMode: true,
+            onFirstFrame: () => firstFrameCalls++,
+            onToggleFullscreen: () => fullscreenCalls++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Desktop HUD items present; mobile controls absent.
+      expect(firstFrameCalls, 1);
+      expect(find.text('键鼠'), findsOneWidget);
+      expect(find.text('1:1'), findsOneWidget);
+      expect(find.text('调策略'), findsOneWidget);
+      expect(find.text('全屏'), findsOneWidget);
+      expect(find.text('触控板'), findsNothing);
+      expect(find.text('PC键'), findsNothing);
+      expect(find.text('⌘Cmd'), findsNothing);
+
+      // Hover, click, and wheel events forward to remote session.
+      final center = tester.getCenter(find.byType(RemoteDesktopPage));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: center);
+      await tester.pump();
+      await mouse.moveTo(center + const Offset(40, 20));
+      await tester.pump();
+      await mouse.down(center + const Offset(40, 20));
+      await tester.pump();
+      await mouse.up();
+      await tester.pump();
+
+      final box = tester.getRect(find.byType(RemoteDesktopPage));
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: box.center,
+          scrollDelta: const Offset(0, -120),
+        ),
+      );
+      await tester.pump();
+
+      expect(fake.events.any((e) => e.startsWith('move:') && e.endsWith(',false')), isTrue);
+      expect(fake.events.contains('btn:0,true'), isTrue);
+      expect(fake.events.contains('btn:0,false'), isTrue);
+      expect(fake.events.contains('wheel:0,120'), isTrue);
+
+      // Toggling 1:1 -> 适应, 全屏 -> callback, and 键鼠 off -> release_all
+      await tester.tap(find.text('1:1'));
+      await tester.pump();
+      expect(find.text('适应'), findsOneWidget);
+
+      await tester.tap(find.text('全屏'));
+      await tester.pump();
+      expect(fullscreenCalls, 1);
+
+      fake.events.clear();
+      await tester.tap(find.text('键鼠'));
+      await tester.pump();
+      expect(fake.events.contains('release_all'), isTrue);
+
+      // While input paused, clicks do not forward to remote session.
+      await mouse.down(center);
+      await mouse.up();
+      await tester.pump();
+      expect(fake.events.any((e) => e.startsWith('btn:')), isFalse);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },

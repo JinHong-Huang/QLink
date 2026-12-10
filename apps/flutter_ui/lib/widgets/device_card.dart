@@ -371,6 +371,7 @@ Future<bool> showUnencryptedConnectionWarningDialog({
 class RemoteDeviceCard extends StatelessWidget {
   final RemoteDevice device;
   final bool isControlling;
+  final bool isControlLaunching;
   final VoidCallback onControl;
   final VoidCallback onSpeedTest;
   final VoidCallback onUpdatePin;
@@ -387,6 +388,7 @@ class RemoteDeviceCard extends StatelessWidget {
     super.key,
     required this.device,
     required this.isControlling,
+    this.isControlLaunching = false,
     required this.onControl,
     required this.onSpeedTest,
     required this.onUpdatePin,
@@ -420,8 +422,10 @@ class RemoteDeviceCard extends StatelessWidget {
     final p = QlinkPalette.of(context);
     final isOnline = device.onlineState == DeviceOnlineState.online;
     final isAuthFailed =
-        !isControlling && device.onlineState == DeviceOnlineState.authFailed;
-    final canOperateRemote = isOnline || isControlling;
+        !isControlling &&
+        !isControlLaunching &&
+        device.onlineState == DeviceOnlineState.authFailed;
+    final canOperateRemote = isOnline || isControlling || isControlLaunching;
     final isChecking = device.onlineState == DeviceOnlineState.checking;
     final isOffline = device.onlineState == DeviceOnlineState.offline;
 
@@ -483,14 +487,14 @@ class RemoteDeviceCard extends StatelessWidget {
         color: p.surface,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: isControlling
+          color: (isControlling || isControlLaunching)
               ? p.brand
               : isAuthFailed
                   ? p.warning.withValues(alpha: 0.55)
                   : (device.pinned
                       ? p.brand.withValues(alpha: 0.35)
                       : p.border),
-          width: isControlling ? 1.6 : 1,
+          width: (isControlling || isControlLaunching) ? 1.6 : 1,
         ),
         boxShadow: [
           BoxShadow(
@@ -516,7 +520,7 @@ class RemoteDeviceCard extends StatelessWidget {
                       QOsComputerIcon(
                         osType: device.osType,
                         osArch: device.osArch,
-                        active: isControlling,
+                        active: isControlling || isControlLaunching,
                         size: 38,
                       ),
                       Positioned(
@@ -564,8 +568,7 @@ class RemoteDeviceCard extends StatelessWidget {
                           subtitleText,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: 'monospace',
+                          style: QlinkFonts.mono(
                             fontSize: 11.2,
                             color: p.inkSecondary,
                           ),
@@ -791,8 +794,12 @@ class RemoteDeviceCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontFamily: canOperateRemote && metricParts.isNotEmpty
-                                ? 'monospace'
+                                ? QlinkFonts.monoFamily
                                 : null,
+                            fontFamilyFallback:
+                                canOperateRemote && metricParts.isNotEmpty
+                                    ? QlinkFonts.monoFallback
+                                    : null,
                             fontSize: 11,
                             color: isOffline ? p.danger : p.inkSecondary,
                           ),
@@ -850,7 +857,12 @@ class RemoteDeviceCard extends StatelessWidget {
                     Expanded(
                       child: FilledButton.icon(
                         style: FilledButton.styleFrom(
-                          backgroundColor: isControlling ? p.danger : p.brand,
+                          backgroundColor: isControlLaunching
+                              ? p.brand
+                              : (isControlling ? p.danger : p.brand),
+                          disabledBackgroundColor:
+                              p.brand.withValues(alpha: 0.78),
+                          disabledForegroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 14,
                             vertical: 10,
@@ -861,17 +873,32 @@ class RemoteDeviceCard extends StatelessWidget {
                           ),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
-                        onPressed: isControlling
-                            ? onControl
-                            : () => _guardPlaintextThen(context, onControl),
-                        icon: Icon(
-                          isControlling
-                              ? Icons.stop_rounded
-                              : Icons.desktop_windows_rounded,
-                          size: 17,
-                        ),
+                        onPressed: isControlLaunching
+                            ? null
+                            : (isControlling
+                                ? onControl
+                                : () => _guardPlaintextThen(context, onControl)),
+                        icon: isControlLaunching
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : Icon(
+                                isControlling
+                                    ? Icons.stop_rounded
+                                    : Icons.desktop_windows_rounded,
+                                size: 17,
+                              ),
                         label: Text(
-                          isControlling ? s.btnStopControl : s.btnStartControl,
+                          isControlLaunching
+                              ? s.btnStartingControl
+                              : (isControlling
+                                  ? s.btnStopControl
+                                  : s.btnStartControl),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -1242,7 +1269,7 @@ Future<AddConnectDialogResult?> showAddOrConnectDeviceDialog({
                           }
                         });
                       },
-                      style: const TextStyle(fontFamily: 'monospace'),
+                      style: QlinkFonts.mono(),
                       decoration: InputDecoration(
                         labelText: s.labelTarget,
                         hintText: s.hintTarget,
@@ -1262,7 +1289,7 @@ Future<AddConnectDialogResult?> showAddOrConnectDeviceDialog({
                           }
                         });
                       },
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                      style: QlinkFonts.mono(fontSize: 12.5),
                       decoration: InputDecoration(
                         labelText: s.labelPassword,
                         hintText: s.hintConnectionPin,
@@ -1303,7 +1330,7 @@ Future<AddConnectDialogResult?> showAddOrConnectDeviceDialog({
                       TextField(
                         controller: lanHintCtrl,
                         onChanged: (_) => setModalState(() {}),
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                        style: QlinkFonts.mono(fontSize: 12.5),
                         decoration: InputDecoration(
                           labelText: s.labelLanHint,
                           prefixIcon: const Icon(Icons.lan_rounded, size: 17),
@@ -1755,8 +1782,7 @@ Future<RemoteDevice?> showDeviceEditDialog({
                             const SizedBox(height: 4),
                             SelectableText(
                               pinnedCertFp,
-                              style: TextStyle(
-                                fontFamily: 'monospace',
+                              style: QlinkFonts.mono(
                                 fontSize: 10.5,
                                 color: p.inkPrimary,
                               ),
@@ -1784,7 +1810,7 @@ Future<RemoteDevice?> showDeviceEditDialog({
                         controller: pinCtrl,
                         maxLines: 2,
                         minLines: 1,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                        style: QlinkFonts.mono(fontSize: 12.5),
                         decoration: InputDecoration(
                           labelText: pinnedCertFp.isNotEmpty
                               ? s.labelSecretOrFullPin
@@ -1972,8 +1998,7 @@ Future<ParsedConnectionPin?> showPromptPinDialog({
                       ),
                       child: Text(
                         '🔒 256-bit SHA-256: $origPinnedFp',
-                        style: TextStyle(
-                          fontFamily: 'monospace',
+                        style: QlinkFonts.mono(
                           fontSize: 10.5,
                           color: allowReplaceCert ? p.warning : p.success,
                         ),
@@ -2007,7 +2032,7 @@ Future<ParsedConnectionPin?> showPromptPinDialog({
                         qlBanner = null;
                       }
                     }),
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                    style: QlinkFonts.mono(fontSize: 12.5),
                     decoration: InputDecoration(
                       labelText: effectivePinnedFp != null
                           ? s.labelSecretFullPinOrQl

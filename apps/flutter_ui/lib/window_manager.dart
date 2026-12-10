@@ -7,21 +7,25 @@ import 'package:material_ui/material_ui.dart';
 import 'bridge.dart';
 import 'device_store.dart';
 import 'l10n/l10n.dart';
+import 'pages/remote_desktop_page.dart';
+import 'remote_native_bridge.dart';
 import 'theme.dart';
 import 'widgets/device_tools.dart';
 
-enum ToolWindowKind { terminal, files, clipboard }
+enum ToolWindowKind { terminal, files, clipboard, remoteDesktop }
 
 String toolWindowKindSlug(ToolWindowKind kind) => switch (kind) {
   ToolWindowKind.terminal => 'terminal',
   ToolWindowKind.files => 'files',
   ToolWindowKind.clipboard => 'clipboard',
+  ToolWindowKind.remoteDesktop => 'remote_desktop',
 };
 
 ToolWindowKind? parseToolWindowKind(String raw) => switch (raw.trim()) {
   'terminal' => ToolWindowKind.terminal,
   'files' => ToolWindowKind.files,
   'clipboard' => ToolWindowKind.clipboard,
+  'remote_desktop' => ToolWindowKind.remoteDesktop,
   _ => null,
 };
 
@@ -95,6 +99,16 @@ class QlinkNativeWindow {
       // Ignore native window close error
     }
   }
+
+  static Future<void> toggleFullscreen() async {
+    try {
+      await _ch.invokeMethod<void>('toggleFullscreen');
+    } on MissingPluginException {
+      // Headless unit test / unsupported platform
+    } catch (_) {
+      // Ignore native window fullscreen toggle error
+    }
+  }
 }
 
 /// Serializable launch payload passed via `WindowConfiguration.arguments` from the
@@ -112,6 +126,9 @@ class ToolWindowPayload {
   final String title;
   final double width;
   final double height;
+  final int initialFps;
+  final int initialWidth;
+  final int initialQuality;
 
   const ToolWindowPayload({
     required this.kind,
@@ -126,6 +143,9 @@ class ToolWindowPayload {
     required this.title,
     required this.width,
     required this.height,
+    this.initialFps = 0,
+    this.initialWidth = -1,
+    this.initialQuality = 0,
   });
 
   ParsedConnectionPin get credentials => ParsedConnectionPin(
@@ -142,6 +162,7 @@ class ToolWindowPayload {
       ToolWindowKind.terminal => l10n.btnTerminal,
       ToolWindowKind.files => l10n.btnFiles,
       ToolWindowKind.clipboard => l10n.btnClipboard,
+      ToolWindowKind.remoteDesktop => l10n.btnStartControl,
     };
     return '$prefix · ${device.displayTitle}';
   }
@@ -157,6 +178,7 @@ class ToolWindowPayload {
     ToolWindowKind.terminal => (960, 640),
     ToolWindowKind.files => (880, 620),
     ToolWindowKind.clipboard => (780, 540),
+    ToolWindowKind.remoteDesktop => (1280, 820),
   };
 
   Map<String, dynamic> toJson() => {
@@ -178,6 +200,9 @@ class ToolWindowPayload {
     'title': title,
     'width': width,
     'height': height,
+    'initial_fps': initialFps,
+    'initial_width': initialWidth,
+    'initial_quality': initialQuality,
   };
 
   String encode() => jsonEncode(toJson());
@@ -214,6 +239,9 @@ class ToolWindowPayload {
         title: (decoded['title'] ?? 'QLink').toString(),
         width: (decoded['width'] as num?)?.toDouble() ?? defW,
         height: (decoded['height'] as num?)?.toDouble() ?? defH,
+        initialFps: (decoded['initial_fps'] as num?)?.toInt() ?? 0,
+        initialWidth: (decoded['initial_width'] as num?)?.toInt() ?? -1,
+        initialQuality: (decoded['initial_quality'] as num?)?.toInt() ?? 0,
       );
     } catch (_) {
       return null;
@@ -241,8 +269,16 @@ class QlinkWindowCoordinator {
 
   Future<void> listenPeerUpdates(
     void Function(PeerMetadata meta, String usedPin, bool usedPlaintext)
-        onPeerConnected,
-  ) async {
+        onPeerConnected, {
+    void Function(
+      String instanceKey,
+      String state, {
+      String? error,
+      int? fps,
+      int? width,
+      int? quality,
+    })? onRemoteControlState,
+  }) async {
     try {
       final ctrl = await WindowController.fromCurrentEngine();
       _mainWindowId = ctrl.windowId;
@@ -260,6 +296,24 @@ class QlinkWindowCoordinator {
               );
             }
           }
+        } else if (call.method == 'remoteControlState' &&
+            call.arguments is Map &&
+            onRemoteControlState != null) {
+          final m = Map<String, dynamic>.from(call.arguments as Map);
+          final key = (m['instance_key'] ?? '').toString();
+          final state = (m['state'] ?? '').toString();
+          final err = m['error']?.toString();
+          final fps = (m['fps'] as num?)?.toInt();
+          final width = (m['width'] as num?)?.toInt();
+          final quality = (m['quality'] as num?)?.toInt();
+          onRemoteControlState(
+            key,
+            state,
+            error: err,
+            fps: fps,
+            width: width,
+            quality: quality,
+          );
         }
         return null;
       });
@@ -267,6 +321,43 @@ class QlinkWindowCoordinator {
       // Headless unit test
     } catch (_) {
       // Multi-window handler unavailable
+    }
+  }
+
+  Future<bool> isToolWindowOpen(String instanceKey) async {
+    try {
+      final windows = await WindowController.getAll();
+      for (final wc in windows) {
+        final parsed = ToolWindowPayload.tryDecode(wc.arguments);
+        if (parsed != null && parsed.instanceKey == instanceKey) {
+          return true;
+        }
+      }
+      return false;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> closeToolWindowByInstanceKey(String instanceKey) async {
+    try {
+      final windows = await WindowController.getAll();
+      for (final wc in windows) {
+        final parsed = ToolWindowPayload.tryDecode(wc.arguments);
+        if (parsed != null && parsed.instanceKey == instanceKey) {
+          try {
+            await wc.invokeMethod<void>('closeWindow');
+          } catch (_) {
+            // Ignore already-closed sub-window
+          }
+        }
+      }
+    } on MissingPluginException {
+      // Headless unit test
+    } catch (_) {
+      // Ignore cleanup error
     }
   }
 
@@ -447,6 +538,32 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
     }
   }
 
+  Future<void> _notifyRemoteControlState(
+    String state, {
+    String? error,
+    int? fps,
+    int? width,
+    int? quality,
+  }) async {
+    final mainId = widget.payload.mainWindowId.trim();
+    if (mainId.isEmpty) return;
+    try {
+      await WindowController.fromWindowId(mainId).invokeMethod<void>(
+        'remoteControlState',
+        {
+          'instance_key': widget.payload.instanceKey,
+          'state': state,
+          'error': ?error,
+          'fps': ?fps,
+          'width': ?width,
+          'quality': ?quality,
+        },
+      );
+    } catch (_) {
+      // Main window unavailable
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = widget.payload;
@@ -474,6 +591,12 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
           credentials: p.credentials,
           onPeerConnected: _notifyPeerConnected,
         ),
+      ToolWindowKind.remoteDesktop => DeviceRemoteDesktopWindowPage(
+          payload: p,
+          onPeerConnected: _notifyPeerConnected,
+          onStateChanged: _notifyRemoteControlState,
+          autoConnect: widget.autoConnectOrLoad,
+        ),
     };
 
     return MaterialApp(
@@ -486,6 +609,270 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
       localizationsDelegates: qlinkLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: body,
+    );
+  }
+}
+
+/// Standalone Flutter self-rendered remote desktop page hosted inside its own
+/// OS window (`ToolWindowKind.remoteDesktop`) powered by `DesktopRemoteController`.
+class DeviceRemoteDesktopWindowPage extends StatefulWidget {
+  final ToolWindowPayload payload;
+  final void Function(PeerMetadata meta)? onPeerConnected;
+  final void Function(
+    String state, {
+    String? error,
+    int? fps,
+    int? width,
+    int? quality,
+  })? onStateChanged;
+  final bool autoConnect;
+  final RemoteControlSession? overrideSession;
+
+  const DeviceRemoteDesktopWindowPage({
+    super.key,
+    required this.payload,
+    this.onPeerConnected,
+    this.onStateChanged,
+    this.autoConnect = true,
+    this.overrideSession,
+  });
+
+  @override
+  State<DeviceRemoteDesktopWindowPage> createState() =>
+      _DeviceRemoteDesktopWindowPageState();
+}
+
+class _DeviceRemoteDesktopWindowPageState
+    extends State<DeviceRemoteDesktopWindowPage> {
+  RemoteControlSession? _session;
+  String? _startError;
+  bool _closedNotified = false;
+  bool _peerNotified = false;
+  int _lastFps = -999;
+  int _lastWidth = -999;
+  int _lastQuality = -999;
+  String? _lastError;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.overrideSession != null) {
+      _attachSession(widget.overrideSession!);
+    } else if (widget.autoConnect) {
+      _startSession();
+    }
+  }
+
+  @override
+  void dispose() {
+    _detachListeners();
+    _notifyClosedOnce();
+    super.dispose();
+  }
+
+  void _notifyClosedOnce() {
+    if (_closedNotified) return;
+    _closedNotified = true;
+    widget.onStateChanged?.call('closed');
+  }
+
+  void _attachSession(RemoteControlSession session) {
+    _session = session;
+    session.peerMeta.addListener(_onPeerMeta);
+    session.telemetry.addListener(_onTelemetry);
+    session.errorMessage.addListener(_onErrorMsg);
+    _onPeerMeta();
+    _onTelemetry();
+    _onErrorMsg();
+  }
+
+  void _detachListeners() {
+    final s = _session;
+    if (s == null) return;
+    s.peerMeta.removeListener(_onPeerMeta);
+    s.telemetry.removeListener(_onTelemetry);
+    s.errorMessage.removeListener(_onErrorMsg);
+  }
+
+  void _onPeerMeta() {
+    if (_peerNotified) return;
+    final meta = _session?.peerMeta.value;
+    if (meta != null) {
+      _peerNotified = true;
+      widget.onPeerConnected?.call(meta);
+    }
+  }
+
+  void _onTelemetry() {
+    final tel = _session?.telemetry.value;
+    if (tel == null) return;
+    if (tel.policyFps == _lastFps &&
+        tel.policyWidth == _lastWidth &&
+        tel.policyQuality == _lastQuality) {
+      return;
+    }
+    _lastFps = tel.policyFps;
+    _lastWidth = tel.policyWidth;
+    _lastQuality = tel.policyQuality;
+    widget.onStateChanged?.call(
+      'telemetry',
+      fps: tel.policyFps,
+      width: tel.policyWidth,
+      quality: tel.policyQuality,
+    );
+  }
+
+  void _onErrorMsg() {
+    final msg = _session?.errorMessage.value?.trim();
+    if (msg != null && msg.isNotEmpty && msg != _lastError) {
+      _lastError = msg;
+      widget.onStateChanged?.call('error', error: msg);
+    }
+  }
+
+  Future<void> _startSession() async {
+    final p = widget.payload;
+    final fp = p.certFingerprint.trim().isNotEmpty
+        ? p.certFingerprint.trim()
+        : p.device.certFingerprint.trim();
+    final lanHintRaw = p.device.lanAddressHint?.trim() ?? '';
+    try {
+      final session = await DesktopRemoteController.startRemoteControl(
+        target: p.device.connectTarget,
+        pin: p.credentials.fullPin,
+        certFingerprint: fp.isNotEmpty ? fp : null,
+        lanHint: lanHintRaw.isNotEmpty ? lanHintRaw : null,
+        plaintext: p.device.preferPlaintext,
+        settings: p.settings,
+        fps: p.initialFps,
+        quality: p.initialQuality,
+        width: p.initialWidth,
+      );
+      if (!mounted) {
+        await session.stop();
+        return;
+      }
+      setState(() {
+        _startError = null;
+        _attachSession(session);
+      });
+    } catch (e) {
+      final msg = e.toString();
+      widget.onStateChanged?.call('error', error: msg);
+      if (!mounted) return;
+      setState(() => _startError = msg);
+    }
+  }
+
+  Future<void> _closeWindow() async {
+    _notifyClosedOnce();
+    await QlinkNativeWindow.close();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.payload;
+    if (_session != null) {
+      return RemoteDesktopPage(
+        session: _session!,
+        title: p.device.displayTitle,
+        initialPeerOs: p.device.osType,
+        initialFps: p.initialFps,
+        initialWidth: p.initialWidth,
+        initialQuality: p.initialQuality,
+        desktopMode: true,
+        onFirstFrame: () => widget.onStateChanged?.call('ready'),
+        onToggleFullscreen: QlinkNativeWindow.toggleFullscreen,
+        onCloseRequested: _closeWindow,
+      );
+    }
+    if (!widget.autoConnect) {
+      return const Scaffold(
+        backgroundColor: Colors.black,
+        body: Center(
+          child: Text(
+            'Remote Desktop Standby',
+            style: TextStyle(color: Colors.white70),
+          ),
+        ),
+      );
+    }
+    if (_startError != null) {
+      return Scaffold(
+        backgroundColor: const Color(0xFF090D16),
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    color: Color(0xFFF87171),
+                    size: 36,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    '无法启动远程控制会话',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _startError!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      TextButton(
+                        onPressed: _closeWindow,
+                        child: const Text('关闭窗口'),
+                      ),
+                      const SizedBox(width: 12),
+                      FilledButton.icon(
+                        onPressed: () {
+                          setState(() => _startError = null);
+                          _startSession();
+                        },
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('重试'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return const Scaffold(
+      backgroundColor: Colors.black,
+      body: Center(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            SizedBox(width: 12),
+            Text(
+              '正在启动自绘远程控制窗口...',
+              style: TextStyle(color: Colors.white, fontSize: 14),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

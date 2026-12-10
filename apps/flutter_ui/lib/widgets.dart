@@ -621,10 +621,9 @@ class QLiveStrategyPanel extends StatelessWidget {
               ),
               Text(
                 value,
-                style: TextStyle(
+                style: QlinkFonts.mono(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
-                  fontFamily: 'monospace',
                   color: color,
                 ),
               ),

@@ -309,6 +309,12 @@ abstract class AppLocalizations {
   /// **'远程桌面控制'**
   String get btnStartControl;
 
+  /// No description provided for @btnStartingControl.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在打开窗口...'**
+  String get btnStartingControl;
+
   /// No description provided for @btnStopControl.
   ///
   /// In zh, this message translates to:

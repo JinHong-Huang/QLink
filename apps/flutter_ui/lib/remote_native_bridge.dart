@@ -152,7 +152,7 @@ class AndroidRemoteController {
     }
   }
 
-  static Future<AndroidRemoteSession> startRemoteControl({
+  static Future<NativeRemoteSession> startRemoteControl({
     required String target,
     required String pin,
     String? certFingerprint,
@@ -164,45 +164,138 @@ class AndroidRemoteController {
     required int width,
   }) async {
     final dataDir = await _resolveSubDir('cli-data');
-    final cfg = {
-      'data_dir': dataDir,
-      'target': target.trim(),
-      'pin': pin.trim(),
-      if (certFingerprint != null && certFingerprint.trim().isNotEmpty)
-        'cert_fp': certFingerprint.trim(),
-      if (lanHint != null && lanHint.trim().isNotEmpty)
-        'lan_hint': lanHint.trim(),
-      if (settings.hasPublicServer) 'rendezvous': settings.rendezvous.trim(),
-      if (settings.serverKey.trim().isNotEmpty)
-        'server_key': settings.serverKey.trim(),
-      'plaintext': plaintext,
-      'allow_relay': settings.allowRelay,
-      'source': 'screen:0',
-      'fps': fps,
-      'quality': quality,
-      'max_width': width,
-    };
-
-    final res = await _method.invokeMapMethod<String, dynamic>(
-      'startRemoteControl',
-      {'configJson': jsonEncode(cfg)},
-    );
-    if (res == null) {
-      throw StateError('Failed to start native Android remote session');
-    }
-    final handle = (res['handle'] as num).toInt();
-    final textureId = (res['textureId'] as num).toInt();
-    return AndroidRemoteSession(
-      handle: handle,
-      textureId: textureId,
+    return _startNativeRemoteSession(
+      method: _method,
+      events: _events,
+      configJson: _buildRemoteControlConfigJson(
+        dataDir: dataDir,
+        target: target,
+        pin: pin,
+        certFingerprint: certFingerprint,
+        lanHint: lanHint,
+        plaintext: plaintext,
+        settings: settings,
+        fps: fps,
+        quality: quality,
+        width: width,
+      ),
       target: target.trim(),
-      methodChannel: _method,
-      eventStream: _events.receiveBroadcastStream(),
+      errorPrefix: 'Failed to start native Android remote session',
     );
   }
 }
 
-class AndroidRemoteSession implements RemoteControlSession {
+/// Bridges desktop Flutter UI (`macOS` / `Linux` / `Windows`) to native
+/// platform `FlutterTexture` + hardware/SIMD decoders backed by `qlink-ffi`.
+class DesktopRemoteController {
+  static const _method = MethodChannel('qlink/desktop_remote');
+  static const _events = EventChannel('qlink/desktop_remote_events');
+
+  static String resolveDataDir() {
+    final home = Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        Directory.systemTemp.path;
+    final dir = Directory('$home/.qlink/cli-data');
+    if (!dir.existsSync()) {
+      try {
+        dir.createSync(recursive: true);
+      } catch (_) {}
+    }
+    return dir.path;
+  }
+
+  static Future<NativeRemoteSession> startRemoteControl({
+    required String target,
+    required String pin,
+    String? certFingerprint,
+    String? lanHint,
+    required bool plaintext,
+    required SelfHostedSettings settings,
+    required int fps,
+    required int quality,
+    required int width,
+  }) async {
+    return _startNativeRemoteSession(
+      method: _method,
+      events: _events,
+      configJson: _buildRemoteControlConfigJson(
+        dataDir: resolveDataDir(),
+        target: target,
+        pin: pin,
+        certFingerprint: certFingerprint,
+        lanHint: lanHint,
+        plaintext: plaintext,
+        settings: settings,
+        fps: fps,
+        quality: quality,
+        width: width,
+      ),
+      target: target.trim(),
+      errorPrefix: 'Failed to start native desktop remote session',
+    );
+  }
+}
+
+String _buildRemoteControlConfigJson({
+  required String dataDir,
+  required String target,
+  required String pin,
+  String? certFingerprint,
+  String? lanHint,
+  required bool plaintext,
+  required SelfHostedSettings settings,
+  required int fps,
+  required int quality,
+  required int width,
+}) {
+  final cfg = {
+    'data_dir': dataDir,
+    'target': target.trim(),
+    'pin': pin.trim(),
+    if (certFingerprint != null && certFingerprint.trim().isNotEmpty)
+      'cert_fp': certFingerprint.trim(),
+    if (lanHint != null && lanHint.trim().isNotEmpty) 'lan_hint': lanHint.trim(),
+    if (settings.hasPublicServer) 'rendezvous': settings.rendezvous.trim(),
+    if (settings.serverKey.trim().isNotEmpty)
+      'server_key': settings.serverKey.trim(),
+    'plaintext': plaintext,
+    'allow_relay': settings.allowRelay,
+    'source': 'screen:0',
+    'fps': fps,
+    'quality': quality,
+    'max_width': width,
+  };
+  return jsonEncode(cfg);
+}
+
+Future<NativeRemoteSession> _startNativeRemoteSession({
+  required MethodChannel method,
+  required EventChannel events,
+  required String configJson,
+  required String target,
+  required String errorPrefix,
+}) async {
+  final res = await method.invokeMapMethod<String, dynamic>(
+    'startRemoteControl',
+    {'configJson': configJson},
+  );
+  if (res == null) {
+    throw StateError(errorPrefix);
+  }
+  final handle = (res['handle'] as num).toInt();
+  final textureId = (res['textureId'] as num).toInt();
+  return NativeRemoteSession(
+    handle: handle,
+    textureId: textureId,
+    target: target,
+    methodChannel: method,
+    eventStream: events.receiveBroadcastStream(),
+  );
+}
+
+typedef AndroidRemoteSession = NativeRemoteSession;
+
+class NativeRemoteSession implements RemoteControlSession {
   final int handle;
   @override
   final int textureId;
@@ -229,7 +322,7 @@ class AndroidRemoteSession implements RemoteControlSession {
   StreamSubscription<dynamic>? _sub;
   bool _stopped = false;
 
-  AndroidRemoteSession({
+  NativeRemoteSession({
     required this.handle,
     required this.textureId,
     required this.target,

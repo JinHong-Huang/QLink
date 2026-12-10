@@ -6,6 +6,9 @@
 #[cfg(target_os = "android")]
 mod android_jni;
 
+#[cfg(not(target_os = "android"))]
+mod c_api;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;

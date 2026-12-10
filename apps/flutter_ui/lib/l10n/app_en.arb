@@ -35,6 +35,7 @@
   "modeQuicPlain": "QUIC Plain",
   "plainWarning": "Plaintext QUIC (zero crypto overhead with RFC 9221 Datagrams & CC). Use on trusted LANs only.",
   "btnStartControl": "Remote Control",
+  "btnStartingControl": "Opening...",
   "btnStopControl": "Stop Control",
   "sectionLiveControl": "Live Remote Control & Strategy",
   "sectionLivePresent": "Live Screen Presentation",

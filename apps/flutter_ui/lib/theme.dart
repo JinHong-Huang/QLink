@@ -1,4 +1,98 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
+
+/// Cross-platform typography stack so Windows (`Segoe UI` + `Microsoft YaHei UI`),
+/// Linux (`Noto Sans CJK SC` + `JetBrains Mono` / `DejaVu Sans Mono`), and macOS
+/// (`SF Pro` + `PingFang SC` + `Menlo`) render crisp Latin + Simplified Chinese glyphs
+/// without falling back to SimSun or Japanese CJK variants.
+abstract final class QlinkFonts {
+  static String? get uiFamily {
+    if (Platform.isWindows) return 'Segoe UI';
+    if (Platform.isLinux) return 'Noto Sans CJK SC';
+    return null;
+  }
+
+  static List<String> get uiFallback {
+    if (Platform.isWindows) {
+      return const [
+        'Microsoft YaHei UI',
+        'Microsoft YaHei',
+        'Segoe UI Emoji',
+        'Segoe UI Symbol',
+        'SimHei',
+      ];
+    }
+    if (Platform.isLinux) {
+      return const [
+        'Noto Sans CJK SC',
+        'Source Han Sans SC',
+        'WenQuanYi Micro Hei',
+        'WenQuanYi Zen Hei',
+        'Ubuntu',
+        'Cantarell',
+        'Noto Color Emoji',
+        'Noto Sans',
+        'DejaVu Sans',
+      ];
+    }
+    if (Platform.isMacOS) {
+      return const ['PingFang SC', 'Hiragino Sans GB', 'Apple Color Emoji'];
+    }
+    return const ['Noto Sans CJK SC', 'Roboto'];
+  }
+
+  static String get monoFamily {
+    if (Platform.isMacOS) return 'Menlo';
+    if (Platform.isWindows) return 'Cascadia Mono';
+    if (Platform.isLinux) return 'JetBrains Mono';
+    return 'monospace';
+  }
+
+  static List<String> get monoFallback {
+    if (Platform.isMacOS) {
+      return const ['SF Mono', 'Menlo', 'PingFang SC', 'Apple Color Emoji', 'monospace'];
+    }
+    if (Platform.isWindows) {
+      return const [
+        'Consolas',
+        'Microsoft YaHei UI',
+        'Microsoft YaHei',
+        'Segoe UI Emoji',
+        'Courier New',
+      ];
+    }
+    if (Platform.isLinux) {
+      return const [
+        'Noto Sans Mono CJK SC',
+        'Ubuntu Mono',
+        'DejaVu Sans Mono',
+        'Noto Sans CJK SC',
+        'WenQuanYi Micro Hei',
+        'Noto Color Emoji',
+        'monospace',
+      ];
+    }
+    return const ['Noto Sans Mono CJK SC', 'Noto Sans CJK SC', 'monospace'];
+  }
+
+  static TextStyle mono({
+    double? fontSize,
+    FontWeight? fontWeight,
+    Color? color,
+    double? height,
+    double? letterSpacing,
+  }) =>
+      TextStyle(
+        fontFamily: monoFamily,
+        fontFamilyFallback: monoFallback,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+        height: height,
+        letterSpacing: letterSpacing,
+      );
+}
 
 /// Custom semantic color tokens ensuring razor-sharp hierarchy in both Day (Light) & Night (Dark).
 @immutable
@@ -174,6 +268,8 @@ ThemeData buildQlinkTheme(Brightness brightness) {
     useMaterial3: true,
     brightness: brightness,
     colorScheme: scheme,
+    fontFamily: QlinkFonts.uiFamily,
+    fontFamilyFallback: QlinkFonts.uiFallback,
     scaffoldBackgroundColor: p.canvas,
     dividerColor: p.border,
     extensions: [p],

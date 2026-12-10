@@ -8,6 +8,7 @@
 
 #include "flutter/generated_plugin_registrant.h"
 #include "desktop_multi_window/desktop_multi_window_plugin.h"
+#include "qlink_win_remote.h"
 
 namespace {
 
@@ -112,6 +113,31 @@ void RegisterQlinkWindowChannel(
           ::ShowWindow(hwnd, SW_SHOW);
           ::SetForegroundWindow(hwnd);
           result->Success();
+        } else if (method == "toggleFullscreen") {
+          static bool is_fs = false;
+          static WINDOWPLACEMENT prev_wp{sizeof(prev_wp)};
+          DWORD style = static_cast<DWORD>(::GetWindowLongW(hwnd, GWL_STYLE));
+          if (!is_fs) {
+            MONITORINFO mi{sizeof(mi)};
+            if (::GetWindowPlacement(hwnd, &prev_wp) &&
+                ::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY),
+                                  &mi)) {
+              ::SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+              ::SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                             mi.rcMonitor.right - mi.rcMonitor.left,
+                             mi.rcMonitor.bottom - mi.rcMonitor.top,
+                             SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+              is_fs = true;
+            }
+          } else {
+            ::SetWindowLongW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+            ::SetWindowPlacement(hwnd, &prev_wp);
+            ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                               SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            is_fs = false;
+          }
+          result->Success();
         } else if (method == "close") {
           ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
           result->Success();
@@ -145,11 +171,13 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   RegisterQlinkWindowChannel(flutter_controller_.get());
+  RegisterQlinkDesktopRemote(flutter_controller_.get());
   DesktopMultiWindowSetWindowCreatedCallback([](void* controller) {
     auto* flutter_view_controller =
         reinterpret_cast<flutter::FlutterViewController*>(controller);
     RegisterPlugins(flutter_view_controller->engine());
     RegisterQlinkWindowChannel(flutter_view_controller);
+    RegisterQlinkDesktopRemote(flutter_view_controller);
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 

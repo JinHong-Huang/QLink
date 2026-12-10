@@ -648,12 +648,21 @@ async fn main() -> Result<()> {
             let (input_tx, mut input_rx) = tokio::sync::mpsc::unbounded_channel::<InputEvent>();
             let (kf_tx, mut kf_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
             let (closed_tx, mut closed_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let (ready_tx, mut ready_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
 
             viewer.set_policy_handler(Some(policy_tx.clone()));
             viewer.set_input_handler(Some(input_tx));
             viewer.set_keyframe_handler(Some(kf_tx));
             viewer.set_window_closed_handler(Some(closed_tx));
+            viewer.set_first_frame_handler(Some(ready_tx));
             spawn_stdin_policy_reader(policy_tx.clone(), Some(viewer.clone()));
+
+            let ready_task = tokio::spawn(async move {
+                if ready_rx.recv().await.is_some() {
+                    println!("[首帧就绪]");
+                    let _ = std::io::stdout().flush();
+                }
+            });
 
             viewer.start_remote_control(
                 session_id.clone(),
@@ -894,6 +903,7 @@ async fn main() -> Result<()> {
             kf_task.abort();
             policy_task.abort();
             input_task.abort();
+            ready_task.abort();
             viewer.stop_presentation(Some(&session_id));
             sess.close("control_done");
             let _ = std::io::stdout().flush();

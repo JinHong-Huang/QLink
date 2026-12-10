@@ -23,3 +23,7 @@ uuid.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+image.workspace = true
+openh264.workspace = true

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -22,6 +24,10 @@ class RemoteDesktopPage extends StatefulWidget {
   final int initialFps;
   final int initialWidth;
   final int initialQuality;
+  final bool? desktopMode;
+  final VoidCallback? onFirstFrame;
+  final VoidCallback? onCloseRequested;
+  final VoidCallback? onToggleFullscreen;
 
   const RemoteDesktopPage({
     super.key,
@@ -31,6 +37,10 @@ class RemoteDesktopPage extends StatefulWidget {
     this.initialFps = 0,
     this.initialWidth = -1,
     this.initialQuality = 0,
+    this.desktopMode,
+    this.onFirstFrame,
+    this.onCloseRequested,
+    this.onToggleFullscreen,
   });
 
   @override
@@ -88,6 +98,17 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   Timer? _waitHintTimer;
   bool _waitTimedOut = false;
 
+  // Desktop mode state
+  bool _desktopInputEnabled = true;
+  bool _nativePixelMode = false;
+  bool _desktopFullscreen = false;
+  bool _didNotifyFirstFrame = false;
+  int _pressedDesktopButtons = 0;
+
+  bool get _isDesktop =>
+      widget.desktopMode ??
+      (Platform.isMacOS || Platform.isLinux || Platform.isWindows);
+
   @override
   void initState() {
     super.initState();
@@ -97,6 +118,10 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
     widget.session.errorMessage.addListener(_onSessionError);
     widget.session.closed.addListener(_onSessionClosed);
+    widget.session.telemetry.addListener(_checkFirstFrameReady);
+    widget.session.videoSize.addListener(_checkFirstFrameReady);
+    widget.session.connected.addListener(_checkFirstFrameReady);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkFirstFrameReady());
     _waitHintTimer = Timer(const Duration(seconds: 6), () {
       if (mounted && !_waitTimedOut) {
         setState(() => _waitTimedOut = true);
@@ -111,11 +136,15 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     widget.session.errorMessage.removeListener(_onSessionError);
     widget.session.closed.removeListener(_onSessionClosed);
+    widget.session.telemetry.removeListener(_checkFirstFrameReady);
+    widget.session.videoSize.removeListener(_checkFirstFrameReady);
+    widget.session.connected.removeListener(_checkFirstFrameReady);
     _closeIme();
     if (_landscapeLocked) {
       SystemChrome.setPreferredOrientations(const []);
     }
     _transformCtrl.dispose();
+    _releaseDesktopPressedButtons();
     widget.session.releaseAllKeys();
     widget.session.stop();
     super.dispose();
@@ -133,12 +162,34 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     }
   }
 
+  void _checkFirstFrameReady() {
+    if (_didNotifyFirstFrame || !mounted) return;
+    final errMsg = widget.session.errorMessage.value;
+    final hasError = errMsg != null && errMsg.trim().isNotEmpty;
+    final hasFrames = (widget.session.telemetry.value?.framesSent ?? 0) > 0;
+    final sizeChanged = widget.session.connected.value &&
+        widget.session.videoSize.value != const Size(1920, 1080);
+    if (hasError || hasFrames || sizeChanged) {
+      _didNotifyFirstFrame = true;
+      widget.onFirstFrame?.call();
+    }
+  }
+
+  void _requestClose() {
+    if (widget.onCloseRequested != null) {
+      widget.onCloseRequested!();
+    } else {
+      Navigator.of(context).maybePop();
+    }
+  }
+
   void _onSessionError() {
     final msg = widget.session.errorMessage.value;
     if (msg == null || msg.isEmpty) {
       _didShowError = false;
       return;
     }
+    _checkFirstFrameReady();
     if (!_didShowError && mounted) {
       _didShowError = true;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -147,7 +198,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
 
   void _onSessionClosed() {
     if (widget.session.closed.value && mounted) {
-      Navigator.of(context).maybePop();
+      _requestClose();
     }
   }
 
@@ -239,6 +290,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   // --- Physical Hardware Keyboard Handler ---
   bool _onHardwareKey(KeyEvent event) {
     if (!mounted) return false;
+    if (_isDesktop && !_desktopInputEnabled) return false;
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return false;
     final vk = physicalKeyToJsKeyCode(event.physicalKey);
@@ -517,6 +569,85 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     return (vx, vy);
   }
 
+  (int, int)? _mapGlobalToVideo(Offset globalPos) {
+    final ctx = _textureKey.currentContext;
+    if (ctx == null) return null;
+    final box = ctx.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    return _mapDirectToVideo(box.globalToLocal(globalPos));
+  }
+
+  void _syncDesktopMouseButtons(int newButtons) {
+    final prev = _pressedDesktopButtons;
+    if (prev == newButtons) return;
+    const mapping = [
+      (kPrimaryMouseButton, 0),
+      (kMiddleMouseButton, 1),
+      (kSecondaryMouseButton, 2),
+    ];
+    for (final (mask, btnId) in mapping) {
+      final wasDown = (prev & mask) != 0;
+      final isDown = (newButtons & mask) != 0;
+      if (!wasDown && isDown) {
+        widget.session.sendMouseButton(btnId, true);
+      } else if (wasDown && !isDown) {
+        widget.session.sendMouseButton(btnId, false);
+      }
+    }
+    _pressedDesktopButtons = newButtons;
+  }
+
+  void _releaseDesktopPressedButtons() {
+    if (_pressedDesktopButtons != 0) {
+      _syncDesktopMouseButtons(0);
+    }
+  }
+
+  void _handleDesktopHover(PointerHoverEvent ev) {
+    if (!_desktopInputEnabled) return;
+    final pt = _mapGlobalToVideo(ev.position);
+    if (pt != null) {
+      widget.session.sendMouseMove(pt.$1, pt.$2, relative: false);
+    }
+  }
+
+  void _handleDesktopPointerDown(PointerDownEvent ev) {
+    if (!_desktopInputEnabled) return;
+    final pt = _mapGlobalToVideo(ev.position);
+    if (pt != null) {
+      widget.session.sendMouseMove(pt.$1, pt.$2, relative: false);
+    }
+    _syncDesktopMouseButtons(ev.buttons);
+  }
+
+  void _handleDesktopPointerMove(PointerMoveEvent ev) {
+    if (!_desktopInputEnabled) return;
+    final pt = _mapGlobalToVideo(ev.position);
+    if (pt != null) {
+      widget.session.sendMouseMove(pt.$1, pt.$2, relative: false);
+    }
+    _syncDesktopMouseButtons(ev.buttons);
+  }
+
+  void _handleDesktopPointerUpOrCancel(PointerEvent ev) {
+    if (ev is PointerCancelEvent) {
+      _releaseDesktopPressedButtons();
+    } else {
+      _syncDesktopMouseButtons(ev.buttons);
+    }
+  }
+
+  void _handleDesktopPointerSignal(PointerSignalEvent ev) {
+    if (!_desktopInputEnabled) return;
+    if (ev is PointerScrollEvent) {
+      final dx = -ev.scrollDelta.dx.round();
+      final dy = -ev.scrollDelta.dy.round();
+      if (dx != 0 || dy != 0) {
+        widget.session.sendMouseWheel(dx, dy);
+      }
+    }
+  }
+
   // --- Policy & Orientation Helpers ---
   void _toggleOrientation() {
     final next = !_landscapeLocked;
@@ -616,25 +747,27 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                           quality: _defaultQualityForWidth(v),
                         ),
                       ),
-                      const SizedBox(height: 14),
-                      Row(
-                        children: [
-                          const Text('触控板灵敏度', style: TextStyle(fontSize: 13)),
-                          Expanded(
-                            child: Slider(
-                              value: _trackpadSensitivity,
-                              min: 0.6,
-                              max: 3.2,
-                              divisions: 13,
-                              label: '${_trackpadSensitivity.toStringAsFixed(1)}x',
-                              onChanged: (v) {
-                                setState(() => _trackpadSensitivity = v);
-                              },
+                      if (!_isDesktop) ...[
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            const Text('触控板灵敏度', style: TextStyle(fontSize: 13)),
+                            Expanded(
+                              child: Slider(
+                                value: _trackpadSensitivity,
+                                min: 0.6,
+                                max: 3.2,
+                                divisions: 13,
+                                label: '${_trackpadSensitivity.toStringAsFixed(1)}x',
+                                onChanged: (v) {
+                                  setState(() => _trackpadSensitivity = v);
+                                },
+                              ),
                             ),
-                          ),
-                          Text('${_trackpadSensitivity.toStringAsFixed(1)}x'),
-                        ],
-                      ),
+                            Text('${_trackpadSensitivity.toStringAsFixed(1)}x'),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 );
@@ -670,73 +803,126 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // 1. Video Canvas + Touch/Trackpad Layer
+            // 1. Video Canvas + Touch/Trackpad/Desktop Mouse Layer
             Positioned.fill(
-              child: Listener(
-                onPointerDown: _handlePointerDown,
-                onPointerMove: _handlePointerMove,
-                onPointerUp: _handlePointerUpOrCancel,
-                onPointerCancel: _handlePointerUpOrCancel,
-                child: InteractiveViewer(
-                  transformationController: _transformCtrl,
-                  minScale: 1.0,
-                  maxScale: 5.0,
-                  panEnabled: _touchMode == TouchControlMode.direct,
-                  scaleEnabled: _touchMode == TouchControlMode.direct,
-                  child: Center(
-                    child: ValueListenableBuilder<Size>(
-                      valueListenable: widget.session.videoSize,
-                      builder: (_, sz, _) {
-                        final aspect = (sz.width > 0 && sz.height > 0)
-                            ? (sz.width / sz.height)
-                            : (16.0 / 9.0);
-                        Widget videoWidget = AspectRatio(
-                          key: _textureKey,
-                          aspectRatio: aspect,
-                          child: widget.session.textureId >= 0
-                              ? Texture(
-                                  textureId: widget.session.textureId,
-                                  filterQuality: FilterQuality.low,
-                                )
-                              : const ColoredBox(color: Color(0xFF0F172A)),
-                        );
+              child: _isDesktop
+                  ? Listener(
+                      behavior: HitTestBehavior.opaque,
+                      onPointerHover: _handleDesktopHover,
+                      onPointerDown: _handleDesktopPointerDown,
+                      onPointerMove: _handleDesktopPointerMove,
+                      onPointerUp: _handleDesktopPointerUpOrCancel,
+                      onPointerCancel: _handleDesktopPointerUpOrCancel,
+                      onPointerSignal: _handleDesktopPointerSignal,
+                      child: InteractiveViewer(
+                        transformationController: _transformCtrl,
+                        constrained: !_nativePixelMode,
+                        minScale: _nativePixelMode ? 0.25 : 1.0,
+                        maxScale: 5.0,
+                        panEnabled: !_desktopInputEnabled || _nativePixelMode,
+                        scaleEnabled: true,
+                        child: Center(
+                          child: ValueListenableBuilder<Size>(
+                            valueListenable: widget.session.videoSize,
+                            builder: (_, sz, _) {
+                              final aspect = (sz.width > 0 && sz.height > 0)
+                                  ? (sz.width / sz.height)
+                                  : (16.0 / 9.0);
+                              final dpr = MediaQuery.devicePixelRatioOf(context);
+                              final rawVideo = widget.session.textureId >= 0
+                                  ? Texture(
+                                      textureId: widget.session.textureId,
+                                      filterQuality: _nativePixelMode
+                                          ? FilterQuality.none
+                                          : FilterQuality.medium,
+                                    )
+                                  : const ColoredBox(color: Color(0xFF0F172A));
+                              if (_nativePixelMode &&
+                                  sz.width > 0 &&
+                                  sz.height > 0 &&
+                                  dpr > 0) {
+                                return SizedBox(
+                                  key: _textureKey,
+                                  width: sz.width / dpr,
+                                  height: sz.height / dpr,
+                                  child: rawVideo,
+                                );
+                              }
+                              return AspectRatio(
+                                key: _textureKey,
+                                aspectRatio: aspect,
+                                child: rawVideo,
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    )
+                  : Listener(
+                      onPointerDown: _handlePointerDown,
+                      onPointerMove: _handlePointerMove,
+                      onPointerUp: _handlePointerUpOrCancel,
+                      onPointerCancel: _handlePointerUpOrCancel,
+                      child: InteractiveViewer(
+                        transformationController: _transformCtrl,
+                        minScale: 1.0,
+                        maxScale: 5.0,
+                        panEnabled: _touchMode == TouchControlMode.direct,
+                        scaleEnabled: _touchMode == TouchControlMode.direct,
+                        child: Center(
+                          child: ValueListenableBuilder<Size>(
+                            valueListenable: widget.session.videoSize,
+                            builder: (_, sz, _) {
+                              final aspect = (sz.width > 0 && sz.height > 0)
+                                  ? (sz.width / sz.height)
+                                  : (16.0 / 9.0);
+                              Widget videoWidget = AspectRatio(
+                                key: _textureKey,
+                                aspectRatio: aspect,
+                                child: widget.session.textureId >= 0
+                                    ? Texture(
+                                        textureId: widget.session.textureId,
+                                        filterQuality: FilterQuality.low,
+                                      )
+                                    : const ColoredBox(color: Color(0xFF0F172A)),
+                              );
 
-                        if (_touchMode == TouchControlMode.direct) {
-                          videoWidget = GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTapUp: (details) {
-                              final pt = _mapDirectToVideo(details.localPosition);
-                              if (pt != null) {
-                                widget.session.sendMouseMove(
-                                  pt.$1,
-                                  pt.$2,
-                                  relative: false,
+                              if (_touchMode == TouchControlMode.direct) {
+                                videoWidget = GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTapUp: (details) {
+                                    final pt = _mapDirectToVideo(details.localPosition);
+                                    if (pt != null) {
+                                      widget.session.sendMouseMove(
+                                        pt.$1,
+                                        pt.$2,
+                                        relative: false,
+                                      );
+                                      widget.session.sendMouseButton(0, true);
+                                      widget.session.sendMouseButton(0, false);
+                                    }
+                                  },
+                                  onLongPressStart: (details) {
+                                    final pt = _mapDirectToVideo(details.localPosition);
+                                    if (pt != null) {
+                                      widget.session.sendMouseMove(
+                                        pt.$1,
+                                        pt.$2,
+                                        relative: false,
+                                      );
+                                      widget.session.sendMouseButton(2, true);
+                                      widget.session.sendMouseButton(2, false);
+                                    }
+                                  },
+                                  child: videoWidget,
                                 );
-                                widget.session.sendMouseButton(0, true);
-                                widget.session.sendMouseButton(0, false);
                               }
+                              return videoWidget;
                             },
-                            onLongPressStart: (details) {
-                              final pt = _mapDirectToVideo(details.localPosition);
-                              if (pt != null) {
-                                widget.session.sendMouseMove(
-                                  pt.$1,
-                                  pt.$2,
-                                  relative: false,
-                                );
-                                widget.session.sendMouseButton(2, true);
-                                widget.session.sendMouseButton(2, false);
-                              }
-                            },
-                            child: videoWidget,
-                          );
-                        }
-                        return videoWidget;
-                      },
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              ),
             ),
 
             // 2. Waiting / Connecting / Diagnostic Error Overlay before first video frame
@@ -827,8 +1013,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                                       mainAxisAlignment: MainAxisAlignment.end,
                                       children: [
                                         TextButton(
-                                          onPressed: () =>
-                                              Navigator.of(context).maybePop(),
+                                          onPressed: _requestClose,
                                           child: const Text('关闭返回'),
                                         ),
                                         const SizedBox(width: 8),
@@ -978,19 +1163,20 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                 ),
               ),
 
-            // 4. Docked PC Shortcut Toolbar + Optional Full Virtual Keyboard
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: bottomInset,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_shortcutBarPinned || _imeOpen) _buildShortcutToolbar(p),
-                  if (_virtualKeyboardOpen) _buildVirtualPcKeyboard(p),
-                ],
+            // 4. Docked PC Shortcut Toolbar + Optional Full Virtual Keyboard (Mobile only)
+            if (!_isDesktop)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: bottomInset,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_shortcutBarPinned || _imeOpen) _buildShortcutToolbar(p),
+                    if (_virtualKeyboardOpen) _buildVirtualPcKeyboard(p),
+                  ],
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -998,119 +1184,171 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   }
 
   Widget _buildTopHud(AppLocalizations s, QlinkPalette p) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: const Color(0xCC0F172A),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-      ),
-      child: Row(
-        children: [
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            onPressed: () => Navigator.of(context).maybePop(),
-            icon: const Icon(Icons.close_rounded, color: Colors.white, size: 20),
-            tooltip: s.btnStopControl,
-          ),
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  Text(
-                    widget.title,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xCC0F172A),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+        ),
+        child: Row(
+          children: [
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              onPressed: _requestClose,
+              icon: const Icon(Icons.close_rounded, color: Colors.white, size: 20),
+              tooltip: s.btnStopControl,
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    Text(
+                      widget.title,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  ValueListenableBuilder<LiveTelemetry?>(
-                    valueListenable: widget.session.telemetry,
-                    builder: (_, tel, _) {
-                      final fps = tel?.actualFps ?? 0.0;
-                      final rtt = tel?.rttMs ?? 0;
-                      return _hudChip(
-                        '${fps.toStringAsFixed(0)}fps · ${rtt}ms',
-                        color: const Color(0xFF34D399),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 6),
-                  ValueListenableBuilder<String>(
-                    valueListenable: widget.session.codecLabel,
-                    builder: (_, lbl, _) => _hudChip(lbl),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    ValueListenableBuilder<LiveTelemetry?>(
+                      valueListenable: widget.session.telemetry,
+                      builder: (_, tel, _) {
+                        final fps = tel?.actualFps ?? 0.0;
+                        final rtt = tel?.rttMs ?? 0;
+                        return _hudChip(
+                          '${fps.toStringAsFixed(0)}fps · ${rtt}ms',
+                          color: const Color(0xFF34D399),
+                        );
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                    ValueListenableBuilder<String>(
+                      valueListenable: widget.session.codecLabel,
+                      builder: (_, lbl, _) => _hudChip(lbl),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 6),
-          _hudAction(
-            icon: _touchMode == TouchControlMode.trackpad
-                ? Icons.touch_app_rounded
-                : Icons.ads_click_rounded,
-            label: _touchMode == TouchControlMode.trackpad ? '触控板' : '直触',
-            active: _touchMode == TouchControlMode.direct,
-            onTap: () {
-              setState(() {
-                _touchMode = _touchMode == TouchControlMode.trackpad
-                    ? TouchControlMode.direct
-                    : TouchControlMode.trackpad;
-                if (_touchMode == TouchControlMode.trackpad) {
-                  _transformCtrl.value = Matrix4.identity();
-                }
-              });
-            },
-          ),
-          const SizedBox(width: 4),
-          _hudAction(
-            icon: Icons.keyboard_rounded,
-            label: '输入',
-            active: _imeOpen,
-            onTap: _toggleIme,
-          ),
-          const SizedBox(width: 4),
-          _hudAction(
-            icon: Icons.keyboard_alt_outlined,
-            label: 'PC键',
-            active: _virtualKeyboardOpen,
-            onTap: () {
-              if (_imeOpen) _closeIme();
-              setState(() => _virtualKeyboardOpen = !_virtualKeyboardOpen);
-            },
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            onPressed: _toggleOrientation,
-            icon: Icon(
-              _landscapeLocked
-                  ? Icons.screen_lock_landscape_rounded
-                  : Icons.screen_rotation_rounded,
-              color: Colors.white,
-              size: 18,
+            const SizedBox(width: 6),
+            if (_isDesktop) ...[
+              _hudAction(
+                icon: Icons.mouse_rounded,
+                label: '键鼠',
+                active: _desktopInputEnabled,
+                onTap: () {
+                  final next = !_desktopInputEnabled;
+                  if (!next) {
+                    _releaseDesktopPressedButtons();
+                    widget.session.releaseAllKeys();
+                  }
+                  setState(() => _desktopInputEnabled = next);
+                },
+              ),
+              const SizedBox(width: 4),
+              _hudAction(
+                icon: _nativePixelMode
+                    ? Icons.fit_screen_rounded
+                    : Icons.aspect_ratio_rounded,
+                label: _nativePixelMode ? '适应' : '1:1',
+                active: _nativePixelMode,
+                onTap: () {
+                  setState(() {
+                    _nativePixelMode = !_nativePixelMode;
+                    _transformCtrl.value = Matrix4.identity();
+                  });
+                },
+              ),
+              const SizedBox(width: 4),
+              _hudAction(
+                icon: Icons.tune_rounded,
+                label: '调策略',
+                active: false,
+                onTap: _openStrategySheet,
+              ),
+              const SizedBox(width: 4),
+              _hudAction(
+                icon: _desktopFullscreen
+                    ? Icons.fullscreen_exit_rounded
+                    : Icons.fullscreen_rounded,
+                label: '全屏',
+                active: _desktopFullscreen,
+                onTap: () {
+                  setState(() => _desktopFullscreen = !_desktopFullscreen);
+                  widget.onToggleFullscreen?.call();
+                },
+              ),
+            ] else ...[
+              _hudAction(
+                icon: _touchMode == TouchControlMode.trackpad
+                    ? Icons.touch_app_rounded
+                    : Icons.ads_click_rounded,
+                label: _touchMode == TouchControlMode.trackpad ? '触控板' : '直触',
+                active: _touchMode == TouchControlMode.direct,
+                onTap: () {
+                  setState(() {
+                    _touchMode = _touchMode == TouchControlMode.trackpad
+                        ? TouchControlMode.direct
+                        : TouchControlMode.trackpad;
+                    if (_touchMode == TouchControlMode.trackpad) {
+                      _transformCtrl.value = Matrix4.identity();
+                    }
+                  });
+                },
+              ),
+              const SizedBox(width: 4),
+              _hudAction(
+                icon: Icons.keyboard_rounded,
+                label: '输入',
+                active: _imeOpen,
+                onTap: _toggleIme,
+              ),
+              const SizedBox(width: 4),
+              _hudAction(
+                icon: Icons.keyboard_alt_outlined,
+                label: 'PC键',
+                active: _virtualKeyboardOpen,
+                onTap: () {
+                  if (_imeOpen) _closeIme();
+                  setState(() => _virtualKeyboardOpen = !_virtualKeyboardOpen);
+                },
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: _toggleOrientation,
+                icon: Icon(
+                  _landscapeLocked
+                      ? Icons.screen_lock_landscape_rounded
+                      : Icons.screen_rotation_rounded,
+                  color: Colors.white,
+                  size: 18,
+                ),
+                tooltip: '横竖屏切换',
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: _openStrategySheet,
+                icon: const Icon(Icons.tune_rounded, color: Colors.white, size: 18),
+                tooltip: '画质与帧率策略',
+              ),
+            ],
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              onPressed: () => setState(() => _hudVisible = false),
+              icon: const Icon(
+                Icons.visibility_off_outlined,
+                color: Colors.white70,
+                size: 18,
+              ),
+              tooltip: '收起控制栏',
             ),
-            tooltip: '横竖屏切换',
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            onPressed: _openStrategySheet,
-            icon: const Icon(Icons.tune_rounded, color: Colors.white, size: 18),
-            tooltip: '画质与帧率策略',
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            onPressed: () => setState(() => _hudVisible = false),
-            icon: const Icon(
-              Icons.visibility_off_outlined,
-              color: Colors.white70,
-              size: 18,
-            ),
-            tooltip: '收起控制栏',
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

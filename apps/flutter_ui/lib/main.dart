@@ -178,9 +178,8 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
   Completer<IssuedQuickCode>? _pendingQuickCodeCompleter;
 
   // Remote Control window live session state
-  ManagedProcess? _activeControl;
-  String? _lastControlError;
-  String _lastControlLog = '';
+  String? _activeControlInstanceKey;
+  bool _controlLaunching = false;
   int _controlFps = 0; // 0 = Auto
   int _controlWidth = -1; // -1 = Auto
   int _controlQuality = 0; // 0 = Auto
@@ -219,16 +218,53 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     _deviceStore = DeviceStore(customPath: widget.deviceStorePath);
     _deviceStore.load();
     if (!Platform.isAndroid) {
-      _windowCoordinator.listenPeerUpdates((meta, usedPin, usedPlaintext) {
-        if (!mounted) return;
-        setState(() {
-          _recordConnectedPeer(
-            meta,
-            usedPin: usedPin.isNotEmpty ? usedPin : null,
-            usedPlaintext: usedPlaintext,
-          );
-        });
-      });
+      _windowCoordinator.listenPeerUpdates(
+        (meta, usedPin, usedPlaintext) {
+          if (!mounted) return;
+          setState(() {
+            _recordConnectedPeer(
+              meta,
+              usedPin: usedPin.isNotEmpty ? usedPin : null,
+              usedPlaintext: usedPlaintext,
+            );
+          });
+        },
+        onRemoteControlState: (instanceKey, state, {error, fps, width, quality}) {
+          if (!mounted) return;
+          if (state == 'telemetry') {
+            if (fps != null) _controlFps = fps;
+            if (width != null) _controlWidth = width;
+            if (quality != null) _controlQuality = quality;
+            return;
+          }
+          if (instanceKey != _activeControlInstanceKey) return;
+          switch (state) {
+            case 'ready':
+              if (_controlLaunching) {
+                setState(() => _controlLaunching = false);
+              }
+            case 'error':
+              if (_controlLaunching) {
+                setState(() => _controlLaunching = false);
+              }
+              if (error != null && error.trim().isNotEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(error.trim()),
+                    duration: const Duration(seconds: 6),
+                  ),
+                );
+              }
+            case 'closed':
+              setState(() {
+                _activeControlInstanceKey = null;
+                _controlLaunching = false;
+                _controllingTarget = null;
+                _consoleLog = 'Remote control closed';
+              });
+          }
+        },
+      );
     }
     if (widget.autoProbeOnInit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -294,7 +330,6 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.themeMode != widget.themeMode) {
       final slug = _currentThemeSlug();
-      _activeControl?.sendTheme(slug);
       _activePresentation?.sendTheme(slug);
       _hostProc?.sendTheme(slug);
     }
@@ -312,7 +347,6 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     _windowCoordinator.closeAllToolWindows();
     _uiRev.dispose();
     _hostProc?.stop();
-    _activeControl?.stop();
     _activePresentation?.stop();
     _targetCtrl.dispose();
     _pinCtrl.dispose();
@@ -608,12 +642,28 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
 
   Future<void> _controlDevice(RemoteDevice dev) async {
     final target = dev.connectTarget;
-    if (_activeControl != null &&
-        (_controllingTarget == target ||
-            _controllingTarget == dev.deviceId ||
-            _controllingTarget == dev.address)) {
-      _stopRemoteControl();
-      return;
+    final isSameTarget = _controllingTarget == target ||
+        _controllingTarget == dev.deviceId ||
+        _controllingTarget == dev.address;
+    if (Platform.isAndroid) {
+      if (_controlLaunching && isSameTarget) {
+        return;
+      }
+    } else if (_activeControlInstanceKey != null && isSameTarget) {
+      final stillOpen = await _windowCoordinator.isToolWindowOpen(
+        _activeControlInstanceKey!,
+      );
+      if (!mounted) return;
+      if (stillOpen) {
+        if (_controlLaunching) return;
+        _stopRemoteControl();
+        return;
+      }
+      setState(() {
+        _activeControlInstanceKey = null;
+        _controlLaunching = false;
+        _controllingTarget = null;
+      });
     }
     final creds = await _ensurePinForDevice(dev);
     if (creds == null || !mounted) return;
@@ -633,6 +683,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       ToolWindowKind.terminal => s.btnTerminal,
       ToolWindowKind.files => s.btnFiles,
       ToolWindowKind.clipboard => s.btnClipboard,
+      ToolWindowKind.remoteDesktop => s.btnStartControl,
     };
     final payload = ToolWindowPayload(
       kind: kind,
@@ -1140,6 +1191,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     if (Platform.isAndroid) {
       setState(() {
         _controllingTarget = target;
+        _controlLaunching = true;
         _consoleLog = 'Opening Flutter self-rendered remote view for $target ...';
       });
       try {
@@ -1180,6 +1232,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
           await session.stop();
           return;
         }
+        setState(() => _controlLaunching = false);
         final saved = _deviceStore.findMatch(address: target, deviceId: target);
         await Navigator.of(context).push<void>(
           MaterialPageRoute(
@@ -1190,6 +1243,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
               initialFps: _controlFps,
               initialWidth: _controlWidth,
               initialQuality: _controlQuality,
+              desktopMode: false,
             ),
           ),
         );
@@ -1205,6 +1259,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       } finally {
         if (mounted) {
           setState(() {
+            _controlLaunching = false;
             _controllingTarget = null;
             _consoleLog = 'Remote control closed';
           });
@@ -1213,99 +1268,78 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       return;
     }
 
-    _activeControl?.stop();
+    final saved = _deviceStore.findMatch(address: target, deviceId: target);
+    final resolvedAddr = (saved?.address ?? '').trim().isNotEmpty
+        ? saved!.address
+        : ((_activeLanHint ?? '').trim().isNotEmpty
+            ? _activeLanHint!.trim()
+            : target);
+    final dev = saved != null
+        ? (RemoteDevice.fromJson(saved.toJson())
+          ..preferPlaintext = plain
+          ..address = resolvedAddr
+          ..certFingerprint = (fp.trim().isNotEmpty
+              ? fp.trim()
+              : saved.certFingerprint))
+        : RemoteDevice(
+            id: target,
+            deviceId: target,
+            address: resolvedAddr,
+            certFingerprint: fp.trim(),
+            preferPlaintext: plain,
+          );
+    final parsed = validateConnectionPin(
+      pin,
+      pinnedCertFp: fp.trim().isNotEmpty ? fp.trim() : dev.certFingerprint,
+    ).parsed;
+    final resolvedCertFp =
+        (parsed != null && parsed.certFingerprint.isNotEmpty)
+            ? parsed.certFingerprint
+            : (fp.trim().isNotEmpty ? fp.trim() : dev.certFingerprint);
+    final resolvedSecret = parsed != null ? parsed.accessSecret : pin;
+    final instanceKey =
+        ToolWindowPayload.buildInstanceKey(ToolWindowKind.remoteDesktop, dev);
+    final prevKey = _activeControlInstanceKey;
+    if (prevKey != null && prevKey != instanceKey) {
+      await _windowCoordinator.closeToolWindowByInstanceKey(prevKey);
+    }
+    if (!mounted) return;
+    final mainWindowId = await _windowCoordinator.ensureMainWindowId();
+    if (!mounted) return;
+    final (w, h) =
+        ToolWindowPayload.defaultDimensions(ToolWindowKind.remoteDesktop);
+    final titlePrefix = context.l10n.btnStartControl;
+    final payload = ToolWindowPayload(
+      kind: ToolWindowKind.remoteDesktop,
+      mainWindowId: mainWindowId,
+      instanceKey: instanceKey,
+      device: dev,
+      certFingerprint: resolvedCertFp,
+      accessSecret: resolvedSecret,
+      settings: _settings,
+      themeMode: widget.themeMode,
+      localeCode: localeToSlug(widget.locale),
+      title: '$titlePrefix · ${dev.displayTitle}',
+      width: w,
+      height: h,
+      initialFps: _controlFps,
+      initialWidth: _controlWidth,
+      initialQuality: _controlQuality,
+    );
+
     setState(() {
       _controllingTarget = target;
-      _lastControlError = null;
-      _lastControlLog = '';
-      _consoleLog = 'Launching remote control window for $target ...';
+      _activeControlInstanceKey = instanceKey;
+      _controlLaunching = true;
+      _consoleLog = 'Opening Flutter self-rendered remote window for $target ...';
     });
     try {
-      final proc = await _bridge.startRemoteControl(
-        target: target,
-        pin: pin,
-        certFingerprint: fp,
-        lanHint: _activeLanHint,
-        plaintext: plain,
-        settings: _settings,
-        fps: _controlFps,
-        quality: _controlQuality,
-        width: _controlWidth,
-        theme: _currentThemeSlug(),
-        onLog: (line) {
-          if (!mounted) return;
-          setState(() {
-            _consoleLog = line;
-            if (line.trim().isNotEmpty && !line.startsWith('[遥测]')) {
-              _lastControlLog = line.trim();
-            }
-          });
-        },
-        onControlUrl: (_) {},
-        onPeerConnected: (meta) {
-          if (!mounted) return;
-          setState(() {
-            _recordConnectedPeer(
-              meta,
-              usedPin: pin,
-              usedPlaintext: plain,
-            );
-          });
-        },
-        onControlAlert: (code, message, hint) {
-          if (!mounted) return;
-          final hasErr =
-              code != null && code.isNotEmpty && message != null && message.isNotEmpty;
-          setState(() {
-            if (hasErr) {
-              _lastControlError = (hint != null && hint.isNotEmpty)
-                  ? '$message\n$hint'
-                  : message;
-            } else {
-              _lastControlError = null;
-            }
-          });
-          if (hasErr) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  (hint != null && hint.isNotEmpty) ? '$message：$hint' : message,
-                ),
-                duration: const Duration(seconds: 6),
-              ),
-            );
-          }
-        },
-        onTelemetry: (tel) {
-          if (!mounted) return;
-          _controlFps = tel.policyFps;
-          _controlWidth = tel.policyWidth;
-          _controlQuality = tel.policyQuality;
-        },
-        onExit: (code) {
-          if (!mounted) return;
-          final errReason = _lastControlError ??
-              (_lastControlLog.isNotEmpty ? _lastControlLog : null);
-          setState(() {
-            _activeControl = null;
-            _controllingTarget = null;
-            _consoleLog = 'Remote control closed (exit=$code)';
-          });
-          if (code != 0 && errReason != null && errReason.isNotEmpty) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('远程控制失败（exit=$code）：$errReason'),
-                duration: const Duration(seconds: 6),
-              ),
-            );
-          }
-        },
-      );
-      if (!mounted) return;
-      setState(() => _activeControl = proc);
+      await _windowCoordinator.openToolWindow(payload: payload);
     } catch (e) {
       if (!mounted) return;
       setState(() {
+        _activeControlInstanceKey = null;
+        _controlLaunching = false;
         _controllingTarget = null;
         _consoleLog = 'Failed to open remote control: $e';
       });
@@ -1316,9 +1350,13 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
   }
 
   void _stopRemoteControl() {
-    _activeControl?.stop();
+    final key = _activeControlInstanceKey;
+    if (key != null) {
+      _windowCoordinator.closeToolWindowByInstanceKey(key);
+    }
     setState(() {
-      _activeControl = null;
+      _activeControlInstanceKey = null;
+      _controlLaunching = false;
       _controllingTarget = null;
     });
   }
@@ -1573,7 +1611,8 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
           onDeleteDevice: (d) => setState(() {
             _deviceStore.removeById(d.id);
           }),
-          controlling: _activeControl != null,
+          controlling: _activeControlInstanceKey != null,
+          controlLaunching: _controlLaunching,
           onOpenPresentation: _openPresentationModal,
           onStopPresentation: _stopPresentation,
           presenting: _activePresentation != null,
@@ -1794,7 +1833,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
                               ),
                             if (idx == 1 &&
                                 (_activePresentation != null ||
-                                    _activeControl != null))
+                                    _activeControlInstanceKey != null))
                               Container(
                                 width: 8,
                                 height: 8,

@@ -480,8 +480,7 @@ class _HomePageState extends State<HomePage> {
                               'ID ${info.deviceId}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontFamily: 'monospace',
+                              style: QlinkFonts.mono(
                                 fontSize: 11.8,
                                 color: p.brand,
                                 fontWeight: FontWeight.w600,
@@ -518,7 +517,9 @@ class _HomePageState extends State<HomePage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontFamily: info.hasPublicIp ? 'monospace' : null,
+                          fontFamily: info.hasPublicIp ? QlinkFonts.monoFamily : null,
+                          fontFamilyFallback:
+                              info.hasPublicIp ? QlinkFonts.monoFallback : null,
                           fontSize: 12.5,
                           fontWeight: info.hasPublicIp
                               ? FontWeight.w700
@@ -555,8 +556,7 @@ class _HomePageState extends State<HomePage> {
                           textAlign: TextAlign.right,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: 'monospace',
+                          style: QlinkFonts.mono(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                             color: p.inkPrimary,
@@ -671,7 +671,7 @@ class _HomePageState extends State<HomePage> {
               enabled: !widget.hostRunning && !widget.hostStarting,
               keyboardType: TextInputType.number,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+              style: QlinkFonts.mono(fontSize: 12.5),
               decoration: InputDecoration(
                 isDense: true,
                 labelText: s.labelHostPort,

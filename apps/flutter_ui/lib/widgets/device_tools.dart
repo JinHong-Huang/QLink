@@ -372,16 +372,8 @@ class _DeviceTerminalWindowPageState extends State<DeviceTerminalWindowPage> {
                 padding: const EdgeInsets.all(12),
                 textStyle: TerminalStyle(
                   fontSize: _fontSize,
-                  fontFamily: Platform.isMacOS
-                      ? 'Menlo'
-                      : (Platform.isWindows ? 'Consolas' : 'monospace'),
-                  fontFamilyFallback: const [
-                    'SF Mono',
-                    'Menlo',
-                    'Consolas',
-                    'DejaVu Sans Mono',
-                    'monospace',
-                  ],
+                  fontFamily: QlinkFonts.monoFamily,
+                  fontFamilyFallback: QlinkFonts.monoFallback,
                 ),
               ),
             ),
@@ -493,13 +485,13 @@ class _DeviceFilesWindowPageState extends State<DeviceFilesWindowPage> {
               TextField(
                 controller: localCtrl,
                 autofocus: true,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                style: QlinkFonts.mono(fontSize: 12.5),
                 decoration: InputDecoration(labelText: s.filesLocalPath),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: remoteCtrl,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                style: QlinkFonts.mono(fontSize: 12.5),
                 decoration: InputDecoration(labelText: s.filesRemoteName),
               ),
             ],
@@ -563,7 +555,7 @@ class _DeviceFilesWindowPageState extends State<DeviceFilesWindowPage> {
           child: TextField(
             controller: localCtrl,
             autofocus: true,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+            style: QlinkFonts.mono(fontSize: 12.5),
             decoration: InputDecoration(labelText: s.filesLocalPath),
           ),
         ),
@@ -660,7 +652,7 @@ class _DeviceFilesWindowPageState extends State<DeviceFilesWindowPage> {
                   child: TextField(
                     controller: _pathCtrl,
                     onSubmitted: (_) => _browse(),
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                    style: QlinkFonts.mono(fontSize: 13),
                     decoration: InputDecoration(
                       isDense: true,
                       labelText: s.labelRemoteDir,
@@ -693,8 +685,7 @@ class _DeviceFilesWindowPageState extends State<DeviceFilesWindowPage> {
                 ),
                 child: Text(
                   _statusMsg!,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
+                  style: QlinkFonts.mono(
                     fontSize: 11.5,
                     color: p.inkSecondary,
                   ),
@@ -733,8 +724,7 @@ class _DeviceFilesWindowPageState extends State<DeviceFilesWindowPage> {
                             ),
                             title: Text(
                               item.name,
-                              style: const TextStyle(
-                                fontFamily: 'monospace',
+                              style: QlinkFonts.mono(
                                 fontSize: 13,
                               ),
                             ),
@@ -749,8 +739,7 @@ class _DeviceFilesWindowPageState extends State<DeviceFilesWindowPage> {
                                     children: [
                                       Text(
                                         _fmtBytes(item.size),
-                                        style: TextStyle(
-                                          fontFamily: 'monospace',
+                                        style: QlinkFonts.mono(
                                           fontSize: 11.5,
                                           color: p.inkMuted,
                                         ),
@@ -991,8 +980,7 @@ class _DeviceClipboardWindowPageState extends State<DeviceClipboardWindowPage> {
                             maxLines: null,
                             expands: true,
                             textAlignVertical: TextAlignVertical.top,
-                            style: const TextStyle(
-                              fontFamily: 'monospace',
+                            style: QlinkFonts.mono(
                               fontSize: 12.5,
                             ),
                           ),
@@ -1035,8 +1023,7 @@ class _DeviceClipboardWindowPageState extends State<DeviceClipboardWindowPage> {
                             maxLines: null,
                             expands: true,
                             textAlignVertical: TextAlignVertical.top,
-                            style: const TextStyle(
-                              fontFamily: 'monospace',
+                            style: QlinkFonts.mono(
                               fontSize: 12.5,
                             ),
                           ),
@@ -1082,8 +1069,7 @@ class _DeviceClipboardWindowPageState extends State<DeviceClipboardWindowPage> {
                 child: SingleChildScrollView(
                   child: Text(
                     _logs.join('\n'),
-                    style: TextStyle(
-                      fontFamily: 'monospace',
+                    style: QlinkFonts.mono(
                       fontSize: 11.5,
                       color: p.inkSecondary,
                       height: 1.4,

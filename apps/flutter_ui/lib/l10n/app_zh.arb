@@ -42,6 +42,7 @@
   "modeQuicPlain": "QUIC 无加密",
   "plainWarning": "无加密 QUIC（零加解密开销，保留 RFC 9221 Datagram 与拥塞控制），建议仅用于受信任内网。",
   "btnStartControl": "远程桌面控制",
+  "btnStartingControl": "正在打开窗口...",
   "btnStopControl": "停止远程控制",
   "sectionLiveControl": "远程控制实时画质与策略",
   "sectionLivePresent": "正在屏幕演示",

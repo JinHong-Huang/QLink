@@ -2029,6 +2029,7 @@ class QlinkBridge {
     void Function(LiveTelemetry telemetry)? onTelemetry,
     void Function(PeerMetadata meta)? onPeerConnected,
     void Function(String? code, String? message, String? hint)? onControlAlert,
+    void Function()? onFirstFrame,
     required void Function(int exitCode) onExit,
   }) async {
     final bin = resolveBinary('qlink-cli');
@@ -2074,6 +2075,8 @@ class QlinkBridge {
             } catch (_) {}
           } else if (line.startsWith('[远控恢复]')) {
             onControlAlert?.call(null, null, null);
+          } else if (line.trim().startsWith('[首帧就绪]')) {
+            onFirstFrame?.call();
           }
           onLog(line);
           if (line.startsWith('[控制窗口]')) {

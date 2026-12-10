@@ -162,7 +162,7 @@ class SettingsPage extends StatelessWidget {
               const SizedBox(height: 16),
               TextField(
                 controller: rvAddrCtrl,
-                style: const TextStyle(fontFamily: 'monospace'),
+                style: QlinkFonts.mono(),
                 decoration: InputDecoration(
                   labelText: s.labelRvAddr,
                   hintText: 'rv.example.com:21115',
@@ -216,7 +216,7 @@ class SettingsPage extends StatelessWidget {
                   Expanded(
                     child: TextField(
                       controller: shareCodeCtrl,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                      style: QlinkFonts.mono(fontSize: 12),
                       decoration: const InputDecoration(hintText: 'qlink://...'),
                     ),
                   ),
