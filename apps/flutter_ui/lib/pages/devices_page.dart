@@ -9,13 +9,12 @@ import '../widgets.dart';
 import '../widgets/device_card.dart';
 
 /// Dedicated 「设备列表」 Tab:
-/// - Live Remote Control & Screen Presentation strategy banners (auto-dismiss on outside tap)
+/// - Screen Presentation strategy banner (auto-dismiss on outside tap)
 /// - 3-state Remote Device Card wall with OS computer icons
 /// - Bottom-right Floating Action Button: `+ 新增远程设备`
 /// - Top-right `⋮` menu WITHOUT "新增连接设备" (Present / Refresh / Scan LAN / Search & Filter / Logs)
 class DevicesPage extends StatefulWidget {
   final bool busy;
-  final String? activeBadge;
   final List<String> phases;
   final String consoleLog;
   final List<DiscoveredPeer> lanPeers;
@@ -36,16 +35,8 @@ class DevicesPage extends StatefulWidget {
   final ValueChanged<RemoteDevice> onEditDevice;
   final ValueChanged<RemoteDevice> onDeleteDevice;
 
-  // Live Remote Control Telemetry & Strategy
-  final VoidCallback onStopControl;
+  // Remote Control active state (used for card highlight & stop action)
   final bool controlling;
-  final String? controlUrl;
-  final LiveTelemetry? controlTelemetry;
-  final int controlFps;
-  final int controlWidth;
-  final ValueChanged<String> onControlPreset;
-  final ValueChanged<int> onControlFpsChanged;
-  final ValueChanged<int> onControlWidthChanged;
 
   // Screen Presentation
   final VoidCallback onOpenPresentation;
@@ -66,7 +57,6 @@ class DevicesPage extends StatefulWidget {
   const DevicesPage({
     super.key,
     required this.busy,
-    required this.activeBadge,
     required this.phases,
     required this.consoleLog,
     required this.lanPeers,
@@ -85,15 +75,7 @@ class DevicesPage extends StatefulWidget {
     required this.onTogglePinDevice,
     required this.onEditDevice,
     required this.onDeleteDevice,
-    required this.onStopControl,
     required this.controlling,
-    required this.controlUrl,
-    required this.controlTelemetry,
-    required this.controlFps,
-    required this.controlWidth,
-    required this.onControlPreset,
-    required this.onControlFpsChanged,
-    required this.onControlWidthChanged,
     required this.onOpenPresentation,
     required this.onStopPresentation,
     required this.presenting,
@@ -115,7 +97,6 @@ class DevicesPage extends StatefulWidget {
 class _DevicesPageState extends State<DevicesPage> {
   final _searchCtrl = TextEditingController();
   bool _showSearchFilter = false;
-  bool _showLiveStrategy = false;
   bool _showPresentStrategy = false;
   int _filterTab = 0; // 0=All, 1=Online, 2=LAN Discovered
   String? _selectedGroup;
@@ -258,21 +239,9 @@ class _DevicesPageState extends State<DevicesPage> {
           QPageHeader(
             title: s.devicesPageTitle,
             subtitle: s.devicesPageSubtitle,
-            trailing: widget.activeBadge != null
-                ? QStatusPill(
-                    label: widget.activeBadge!,
-                    foreground: p.success,
-                    background: p.successSoft,
-                    dot: true,
-                  )
-                : null,
           ),
           if (widget.presenting) ...[
             _buildLivePresentStrip(p),
-            const SizedBox(height: 14),
-          ],
-          if (widget.controlling) ...[
-            _buildLiveControlStrip(p),
             const SizedBox(height: 14),
           ],
           _buildDevicesSection(context, p),
@@ -388,127 +357,6 @@ class _DevicesPageState extends State<DevicesPage> {
                 onPreset: widget.onPresentPreset,
                 onFpsChanged: widget.onPresentFpsChanged,
                 onWidthChanged: widget.onPresentWidthChanged,
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLiveControlStrip(QlinkPalette p) {
-    final s = context.l10n;
-    final tel = widget.controlTelemetry;
-    final qualStr = (tel != null && tel.width > 0)
-        ? formatVideoQualityLabel(
-            s,
-            tel.width,
-            isPolicyOriginal: tel.policyWidth == 0,
-          )
-        : formatVideoQualityLabel(s, widget.controlWidth);
-    final summary = tel != null
-        ? '${tel.actualFps.toStringAsFixed(1)} fps · ${tel.rttMs} ms · $qualStr · ${formatByteRate(tel.bytesPerSec)} · ${formatTrafficBytes(tel.totalBytes)} · ${tel.strategyLabel}'
-        : (widget.controllingTarget ?? '');
-
-    return TapRegion(
-      onTapOutside: (_) {
-        if (_showLiveStrategy && (ModalRoute.of(context)?.isCurrent ?? true)) {
-          setState(() => _showLiveStrategy = false);
-        }
-      },
-      child: QCard(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: p.success,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        s.sectionLiveControl,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: p.inkPrimary,
-                        ),
-                      ),
-                      if (summary.isNotEmpty)
-                        Text(
-                          summary,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 11.5,
-                            color: p.inkSecondary,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 7,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () =>
-                      setState(() => _showLiveStrategy = !_showLiveStrategy),
-                  icon: Icon(
-                    _showLiveStrategy
-                        ? Icons.expand_less_rounded
-                        : Icons.tune_rounded,
-                    size: 15,
-                  ),
-                  label: Text(
-                    s.btnTuneStrategy,
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: p.danger,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: widget.onStopControl,
-                  child: Text(
-                    s.btnStopControl,
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-              ],
-            ),
-            if (_showLiveStrategy) ...[
-              const SizedBox(height: 12),
-              QLiveStrategyPanel(
-                active: widget.controlling,
-                telemetry: widget.controlTelemetry,
-                fps: widget.controlFps,
-                width: widget.controlWidth,
-                onPreset: widget.onControlPreset,
-                onFpsChanged: widget.onControlFpsChanged,
-                onWidthChanged: widget.onControlWidthChanged,
               ),
             ],
           ],

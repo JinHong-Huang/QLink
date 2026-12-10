@@ -871,4 +871,19 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errQlMissingPinParam => 'ql:// URI is missing pin parameter';
+
+  @override
+  String get dialogPlaintextWarningTitle => 'Unencrypted Connection Warning';
+
+  @override
+  String dialogPlaintextWarningBody(String deviceName) {
+    return 'Device \"$deviceName\" is set to Unencrypted QUIC. Remote screen, input, files, and terminal data will be transmitted unencrypted over the network and may be captured or intercepted.';
+  }
+
+  @override
+  String get dialogPlaintextWarningHint =>
+      'Use this only on a trusted LAN, or switch to QUIC Encrypted in Edit Device. Are you sure you want to continue?';
+
+  @override
+  String get btnContinueConnect => 'Connect Anyway';
 }

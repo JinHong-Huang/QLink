@@ -267,5 +267,9 @@
   "errQlInvalidTargetEncoding": "Invalid target encoding in ql:// URI",
   "errQlInvalidParamEncoding": "Invalid percent encoding in ql:// URI",
   "errQlInvalidPinEncoding": "Invalid PIN encoding in ql:// URI",
-  "errQlMissingPinParam": "ql:// URI is missing pin parameter"
+  "errQlMissingPinParam": "ql:// URI is missing pin parameter",
+  "dialogPlaintextWarningTitle": "Unencrypted Connection Warning",
+  "dialogPlaintextWarningBody": "Device \"{deviceName}\" is set to Unencrypted QUIC. Remote screen, input, files, and terminal data will be transmitted unencrypted over the network and may be captured or intercepted.",
+  "dialogPlaintextWarningHint": "Use this only on a trusted LAN, or switch to QUIC Encrypted in Edit Device. Are you sure you want to continue?",
+  "btnContinueConnect": "Connect Anyway"
 }

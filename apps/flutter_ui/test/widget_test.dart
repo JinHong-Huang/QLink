@@ -634,7 +634,6 @@ void main() {
           theme: buildQlinkTheme(Brightness.light),
           home: DevicesPage(
             busy: false,
-            activeBadge: null,
             phases: const [],
             consoleLog: '',
             lanPeers: const [],
@@ -653,19 +652,11 @@ void main() {
             onTogglePinDevice: (_) {},
             onEditDevice: (_) {},
             onDeleteDevice: (_) {},
-            onStopControl: () {},
             controlling: true,
-            controlUrl: 'http://127.0.0.1:12345/',
-            controlTelemetry: null,
-            controlFps: 0,
-            controlWidth: -1,
-            onControlPreset: (_) {},
-            onControlFpsChanged: (_) {},
-            onControlWidthChanged: (_) {},
             onOpenPresentation: () {},
             onStopPresentation: () {},
-            presenting: false,
-            presentTargetCount: 0,
+            presenting: true,
+            presentTargetCount: 1,
             presentTelemetry: null,
             presentFps: 0,
             presentWidth: -1,
@@ -677,6 +668,9 @@ void main() {
           ),
         ),
       );
+
+      // Remote control live strip is removed even while controlling
+      expect(find.text('远程控制实时画质与策略'), findsNothing);
 
       // Initially strategy panel is collapsed
       expect(find.text('🎯 原画高清'), findsNothing);
@@ -980,4 +974,108 @@ void main() {
     expect(cli.contains('target'), isTrue, reason: 'resolved cli: $cli');
     expect(agent.contains('target'), isTrue, reason: 'resolved agent: $agent');
   });
+
+  testWidgets(
+    'RemoteDeviceCard warns before unencrypted connection and uses larger 40px footer buttons',
+    (tester) async {
+      final plainDev = RemoteDevice(
+        id: 'plain-1',
+        deviceId: '111-222-333',
+        hostname: 'lab-plain',
+        osType: 'linux',
+        osArch: 'x86_64',
+        address: '192.168.1.50:21116',
+        onlineState: DeviceOnlineState.online,
+        linkType: LinkRouteType.lanDirect,
+        rttMs: 1.5,
+        preferPlaintext: true,
+      );
+      final encryptedDev = RemoteDevice(
+        id: 'enc-1',
+        deviceId: '444-555-666',
+        hostname: 'lab-tls',
+        osType: 'macos',
+        osArch: 'aarch64',
+        address: '192.168.1.51:21116',
+        onlineState: DeviceOnlineState.online,
+        linkType: LinkRouteType.lanDirect,
+        rttMs: 1.5,
+        preferPlaintext: false,
+      );
+
+      var plainControlCalls = 0;
+      var encControlCalls = 0;
+      var stopCalls = 0;
+
+      Widget wrapCard(RemoteDevice dev, {required bool isControlling, required VoidCallback onControl}) {
+        return MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: buildQlinkTheme(Brightness.light),
+          home: Scaffold(
+            body: SizedBox(
+              width: 380,
+              child: RemoteDeviceCard(
+                device: dev,
+                isControlling: isControlling,
+                onControl: onControl,
+                onSpeedTest: () {},
+                onUpdatePin: () {},
+                onFiles: () {},
+                onTerminal: () {},
+                onClipboard: () {},
+                onPresent: () {},
+                onTogglePin: () {},
+                onEdit: () {},
+                onDelete: () {},
+                onCopyText: (_) {},
+              ),
+            ),
+          ),
+        );
+      }
+
+      // 1. Plaintext online card: >=40px footer buttons, warns on connect, respects Cancel & Confirm
+      await tester.pumpWidget(
+        wrapCard(plainDev, isControlling: false, onControl: () => plainControlCalls++),
+      );
+      final primarySize = tester.getSize(find.byType(FilledButton).first);
+      final secondarySize = tester.getSize(find.byType(OutlinedButton).first);
+      expect(primarySize.height, greaterThanOrEqualTo(40.0));
+      expect(secondarySize.height, greaterThanOrEqualTo(40.0));
+
+      await tester.tap(find.text('远程桌面控制'));
+      await tester.pumpAndSettle();
+      expect(find.text('未加密连接安全警告'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(plainControlCalls, 0);
+
+      await tester.tap(find.text('远程桌面控制'));
+      await tester.pumpAndSettle();
+      expect(find.text('未加密连接安全警告'), findsOneWidget);
+      await tester.tap(find.text('仍然连接'));
+      await tester.pumpAndSettle();
+      expect(plainControlCalls, 1);
+
+      // 2. Plaintext card while already controlling: stopping does NOT show warning dialog
+      await tester.pumpWidget(
+        wrapCard(plainDev, isControlling: true, onControl: () => stopCalls++),
+      );
+      await tester.tap(find.text('停止远程控制'));
+      await tester.pumpAndSettle();
+      expect(find.text('未加密连接安全警告'), findsNothing);
+      expect(stopCalls, 1);
+
+      // 3. Encrypted card: connects directly without warning dialog
+      await tester.pumpWidget(
+        wrapCard(encryptedDev, isControlling: false, onControl: () => encControlCalls++),
+      );
+      await tester.tap(find.text('远程桌面控制'));
+      await tester.pumpAndSettle();
+      expect(find.text('未加密连接安全警告'), findsNothing);
+      expect(encControlCalls, 1);
+    },
+  );
 }

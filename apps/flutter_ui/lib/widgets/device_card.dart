@@ -279,6 +279,91 @@ class QSignalBars extends StatelessWidget {
   }
 }
 
+/// Prompts the user with a security warning before connecting in unencrypted QUIC mode.
+Future<bool> showUnencryptedConnectionWarningDialog({
+  required BuildContext context,
+  required String deviceName,
+}) async {
+  final s = context.l10n;
+  final p = QlinkPalette.of(context);
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Row(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: p.warningSoft,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(Icons.warning_amber_rounded, size: 19, color: p.warning),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              s.dialogPlaintextWarningTitle,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: p.warningSoft,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: p.warning.withValues(alpha: 0.45)),
+              ),
+              child: Text(
+                s.dialogPlaintextWarningBody(deviceName),
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.45,
+                  color: p.inkPrimary,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              s.dialogPlaintextWarningHint,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.45,
+                color: p.inkSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: Text(s.btnCancel),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: p.warning,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: Text(s.btnContinueConnect),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
 /// Streamlined, 3-state Remote Device Card:
 /// - Online: OS computer icon + green dot + route/quality/RTT/speed + Remote Control & Speed Test
 /// - Online · Auth Failed: OS icon + amber dot + clear auth error reason + 「更新 PIN / 密码」 & 「重测」
@@ -314,6 +399,20 @@ class RemoteDeviceCard extends StatelessWidget {
     required this.onDelete,
     required this.onCopyText,
   });
+
+  Future<void> _guardPlaintextThen(BuildContext context, VoidCallback action) async {
+    if (!device.preferPlaintext) {
+      action();
+      return;
+    }
+    final confirmed = await showUnencryptedConnectionWarningDialog(
+      context: context,
+      deviceName: device.displayTitle,
+    );
+    if (confirmed && context.mounted) {
+      action();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -404,7 +503,7 @@ class RemoteDeviceCard extends StatelessWidget {
       child: Material(
         type: MaterialType.transparency,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(15, 14, 12, 13),
+          padding: const EdgeInsets.fromLTRB(16, 15, 14, 15),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -483,11 +582,11 @@ class RemoteDeviceCard extends StatelessWidget {
                         case 'update_pin':
                           onUpdatePin();
                         case 'files':
-                          onFiles();
+                          _guardPlaintextThen(context, onFiles);
                         case 'terminal':
-                          onTerminal();
+                          _guardPlaintextThen(context, onTerminal);
                         case 'clipboard':
-                          onClipboard();
+                          _guardPlaintextThen(context, onClipboard);
                         case 'present':
                           onPresent();
                         case 'edit':
@@ -739,7 +838,7 @@ class RemoteDeviceCard extends StatelessWidget {
                 ),
               ],
 
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
 
               // 4. Adaptive 3-State Footer:
               // - Online / Controlling: Remote Control + Speed Test
@@ -752,47 +851,68 @@ class RemoteDeviceCard extends StatelessWidget {
                       child: FilledButton.icon(
                         style: FilledButton.styleFrom(
                           backgroundColor: isControlling ? p.danger : p.brand,
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          minimumSize: Size.zero,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          minimumSize: const Size(0, 40),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
-                        onPressed: onControl,
+                        onPressed: isControlling
+                            ? onControl
+                            : () => _guardPlaintextThen(context, onControl),
                         icon: Icon(
                           isControlling
                               ? Icons.stop_rounded
                               : Icons.desktop_windows_rounded,
-                          size: 15,
+                          size: 17,
                         ),
                         label: Text(
                           isControlling ? s.btnStopControl : s.btnStartControl,
-                          style: const TextStyle(fontSize: 12.5),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 10),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 9,
+                          horizontal: 14,
+                          vertical: 10,
                         ),
-                        minimumSize: Size.zero,
+                        minimumSize: const Size(0, 40),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       onPressed: isChecking ? null : onSpeedTest,
                       icon: isChecking
                           ? SizedBox(
-                              width: 13,
-                              height: 13,
+                              width: 15,
+                              height: 15,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
                                 color: p.brand,
                               ),
                             )
-                          : Icon(Icons.speed_rounded, size: 15, color: p.brand),
+                          : Icon(Icons.speed_rounded, size: 17, color: p.brand),
                       label: Text(
                         s.btnSpeedTest,
-                        style: const TextStyle(fontSize: 12),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
@@ -805,33 +925,52 @@ class RemoteDeviceCard extends StatelessWidget {
                         style: FilledButton.styleFrom(
                           backgroundColor: p.warning,
                           foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          minimumSize: Size.zero,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          minimumSize: const Size(0, 40),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                         onPressed: onUpdatePin,
-                        icon: const Icon(Icons.key_rounded, size: 15),
+                        icon: const Icon(Icons.key_rounded, size: 17),
                         label: Text(
                           s.btnUpdatePin,
-                          style: const TextStyle(fontSize: 12.5),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 10),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 9,
+                          horizontal: 14,
+                          vertical: 10,
                         ),
-                        minimumSize: Size.zero,
+                        minimumSize: const Size(0, 40),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       onPressed: isChecking ? null : onSpeedTest,
-                      icon: Icon(Icons.refresh_rounded, size: 15, color: p.warning),
+                      icon: Icon(Icons.refresh_rounded, size: 17, color: p.warning),
                       label: Text(
                         s.btnRetest,
-                        style: const TextStyle(fontSize: 12),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
@@ -841,24 +980,35 @@ class RemoteDeviceCard extends StatelessWidget {
                   width: double.infinity,
                   child: OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 9),
-                      minimumSize: Size.zero,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      minimumSize: const Size(0, 40),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: isChecking ? null : onSpeedTest,
                     icon: isChecking
                         ? SizedBox(
-                            width: 13,
-                            height: 13,
+                            width: 15,
+                            height: 15,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
                               color: p.brand,
                             ),
                           )
-                        : Icon(Icons.radar_rounded, size: 15, color: p.brand),
+                        : Icon(Icons.radar_rounded, size: 17, color: p.brand),
                     label: Text(
                       isChecking ? s.btnProbing : s.btnProbeTest,
-                      style: const TextStyle(fontSize: 12.5),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),

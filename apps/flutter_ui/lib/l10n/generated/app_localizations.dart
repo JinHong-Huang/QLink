@@ -1706,6 +1706,30 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'ql:// 连接码缺少 pin 参数'**
   String get errQlMissingPinParam;
+
+  /// No description provided for @dialogPlaintextWarningTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'未加密连接安全警告'**
+  String get dialogPlaintextWarningTitle;
+
+  /// No description provided for @dialogPlaintextWarningBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'设备「{deviceName}」当前启用了 QUIC 无加密模式。远程画面、键鼠操作、文件与终端等数据将在网络中以明文传输，可能会被抓取或窃听。'**
+  String dialogPlaintextWarningBody(String deviceName);
+
+  /// No description provided for @dialogPlaintextWarningHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'建议仅在完全受信任的局域网内使用，或前往「编辑设备」切换为 QUIC 加密模式。确定要继续连接吗？'**
+  String get dialogPlaintextWarningHint;
+
+  /// No description provided for @btnContinueConnect.
+  ///
+  /// In zh, this message translates to:
+  /// **'仍然连接'**
+  String get btnContinueConnect;
 }
 
 class _AppLocalizationsDelegate

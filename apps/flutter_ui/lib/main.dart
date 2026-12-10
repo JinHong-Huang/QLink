@@ -151,7 +151,6 @@ class _QlinkShellState extends State<QlinkShell> {
   int _navIndex = 0; // 0=Home (Host Settings), 1=Devices, 2=Settings
   bool _usePlaintext = false;
   bool _busy = false;
-  String? _activeBadge;
   final List<String> _phases = [];
   String _consoleLog = 'Ready · QLink QUIC Engine';
   List<DiscoveredPeer> _lanPeers = [];
@@ -166,8 +165,6 @@ class _QlinkShellState extends State<QlinkShell> {
 
   // Remote Control window live session state
   ManagedProcess? _activeControl;
-  String? _controlUrl;
-  LiveTelemetry? _controlTelemetry;
   int _controlFps = 0; // 0 = Auto
   int _controlWidth = -1; // -1 = Auto
   int _controlQuality = 0; // 0 = Auto
@@ -501,6 +498,18 @@ class _QlinkShellState extends State<QlinkShell> {
       _selectDeviceIntoQuickBar(dev, overridePin: result.connectPin);
     });
     if (result.connectNow) {
+      if (dev.preferPlaintext) {
+        final confirmed = await showUnencryptedConnectionWarningDialog(
+          context: context,
+          deviceName: dev.displayTitle,
+        );
+        if (!confirmed || !mounted) {
+          if (mounted && dev.connectTarget.isNotEmpty) {
+            await _probeSingleDevice(dev, mediaTest: false);
+          }
+          return;
+        }
+      }
       await _startRemoteControl();
     } else if (dev.connectTarget.isNotEmpty) {
       await _probeSingleDevice(dev, mediaTest: false);
@@ -1028,8 +1037,6 @@ class _QlinkShellState extends State<QlinkShell> {
     final plain = _usePlaintext;
     _activeControl?.stop();
     setState(() {
-      _controlUrl = null;
-      _controlTelemetry = null;
       _controllingTarget = target;
       _consoleLog = 'Launching remote control window for $target ...';
     });
@@ -1049,10 +1056,7 @@ class _QlinkShellState extends State<QlinkShell> {
           if (!mounted) return;
           setState(() => _consoleLog = line);
         },
-        onControlUrl: (u) {
-          if (!mounted) return;
-          setState(() => _controlUrl = u);
-        },
+        onControlUrl: (_) {},
         onPeerConnected: (meta) {
           if (!mounted) return;
           setState(() {
@@ -1065,23 +1069,15 @@ class _QlinkShellState extends State<QlinkShell> {
         },
         onTelemetry: (tel) {
           if (!mounted) return;
-          setState(() {
-            _controlTelemetry = tel;
-            _controlFps = tel.policyFps;
-            _controlWidth = tel.policyWidth;
-            _controlQuality = tel.policyQuality;
-            if (tel.transportLabel.isNotEmpty) {
-              _activeBadge = '${tel.transportLabel} · ${tel.rttMs}ms';
-            }
-          });
+          _controlFps = tel.policyFps;
+          _controlWidth = tel.policyWidth;
+          _controlQuality = tel.policyQuality;
         },
         onExit: (code) {
           if (!mounted) return;
           setState(() {
             _activeControl = null;
             _controllingTarget = null;
-            _controlTelemetry = null;
-            _controlUrl = null;
             _consoleLog = 'Remote control closed (exit=$code)';
           });
         },
@@ -1102,19 +1098,7 @@ class _QlinkShellState extends State<QlinkShell> {
     setState(() {
       _activeControl = null;
       _controllingTarget = null;
-      _controlTelemetry = null;
-      _controlUrl = null;
     });
-  }
-
-  void _applyControlPreset(String preset) {
-    final (f, w, q) = _presetTuple(preset);
-    setState(() {
-      _controlFps = f;
-      _controlWidth = w;
-      _controlQuality = q;
-    });
-    _activeControl?.sendPolicy(preset: preset);
   }
 
   void _applyPresentPreset(String preset) {
@@ -1187,6 +1171,13 @@ class _QlinkShellState extends State<QlinkShell> {
       setState(() => _presentLogs.add('ERR: $msg'));
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       return;
+    }
+    if (_usePlaintext) {
+      final confirmed = await showUnencryptedConnectionWarningDialog(
+        context: context,
+        deviceName: resolvedTargets.join(', '),
+      );
+      if (!confirmed || !mounted) return;
     }
 
     setState(() {
@@ -1328,7 +1319,6 @@ class _QlinkShellState extends State<QlinkShell> {
         ),
       1 => DevicesPage(
           busy: _busy,
-          activeBadge: _activeBadge,
           phases: _phases,
           consoleLog: _consoleLog,
           lanPeers: _lanPeers,
@@ -1354,25 +1344,7 @@ class _QlinkShellState extends State<QlinkShell> {
           onDeleteDevice: (d) => setState(() {
             _deviceStore.removeById(d.id);
           }),
-          onStopControl: _stopRemoteControl,
           controlling: _activeControl != null,
-          controlUrl: _controlUrl,
-          controlTelemetry: _controlTelemetry,
-          controlFps: _controlFps,
-          controlWidth: _controlWidth,
-          onControlPreset: _applyControlPreset,
-          onControlFpsChanged: (v) {
-            setState(() => _controlFps = v);
-            _activeControl?.sendPolicy(fps: v);
-          },
-          onControlWidthChanged: (v) {
-            final q = _defaultQualityForWidth(v);
-            setState(() {
-              _controlWidth = v;
-              _controlQuality = q;
-            });
-            _activeControl?.sendPolicy(maxWidth: v, quality: q);
-          },
           onOpenPresentation: _openPresentationModal,
           onStopPresentation: _stopPresentation,
           presenting: _activePresentation != null,

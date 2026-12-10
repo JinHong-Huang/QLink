@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=QLink
+GenericName=Remote Desktop & File Transfer
+GenericName[zh_CN]=远程控制与高速互联
+Comment=Pure-Rust QUIC remote desktop, file transfer, SSH and classroom link
+Comment[zh_CN]=纯 Rust QUIC 跨平台远程控制、文件传输与终端互联
+Exec=/usr/bin/qlink %U
+Icon=dev.qlink.qlink_ui
+Terminal=false
+Categories=Network;RemoteAccess;Utility;
+StartupNotify=true
+StartupWMClass=dev.qlink.qlink_ui

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Flat Vibrant Cobalt Rounded Square -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="#1D4ED8"/>
+  <!-- Flat Remote Screen Frame forming Q body (pure filled evenodd) -->
+  <path fill="#FFFFFF" fill-rule="evenodd" d="
+    M 164,110 H 340 A 64,64 0 0,1 404,174 V 306 A 64,64 0 0,1 340,370 H 164 A 64,64 0 0,1 100,306 V 174 A 64,64 0 0,1 164,110 Z
+    M 176,154 A 32,32 0 0,0 144,186 V 294 A 32,32 0 0,0 176,326 H 328 A 32,32 0 0,0 360,294 V 186 A 32,32 0 0,0 328,154 Z
+  "/>
+  <!-- Inner Cyan Connection Dot -->
+  <circle cx="252" cy="240" r="26" fill="#38BDF8"/>
+  <!-- Diagonal Emerald Q-Tail breaking bottom-right corner (convex caps, transform-free) -->
+  <path fill="#1D4ED8" d="M 273.96,310.04 L 353.96,390.04 A 34.00,34.00 0 0,0 402.04,341.96 L 322.04,261.96 A 34.00,34.00 0 0,0 273.96,310.04 Z"/>
+  <path fill="#34D399" d="M 282.44,301.56 L 362.44,381.56 A 22.00,22.00 0 0,0 393.56,350.44 L 313.56,270.44 A 22.00,22.00 0 0,0 282.44,301.56 Z"/>
+</svg>

@@ -1,0 +1,61 @@
+name: "qlink-desktop"
+arch: "amd64"
+platform: "linux"
+version: "${QLINK_VERSION}"
+release: "1"
+section: "net"
+priority: "optional"
+maintainer: "QLink Maintainers <dev@qlink.dev>"
+description: |
+  QLink - Pure-Rust QUIC remote desktop, file transfer, SSH and classroom link.
+  Desktop graphical client and background host agent bundle.
+license: "MIT OR Apache-2.0"
+
+overrides:
+  deb:
+    depends:
+      - "libgtk-3-0t64 | libgtk-3-0"
+      - "libglib2.0-0t64 | libglib2.0-0"
+      - "liblzma5"
+      - "libstdc++6"
+      - "desktop-file-utils"
+      - "xdg-utils"
+  rpm:
+    depends:
+      - "gtk3"
+      - "glib2"
+      - "xz-libs"
+      - "libstdc++"
+      - "desktop-file-utils"
+      - "xdg-utils"
+
+contents:
+  - src: "dist/staging-linux-amd64/"
+    dst: "/opt/qlink"
+  - src: "packaging/linux/run-qlink.sh"
+    dst: "/opt/qlink/run-qlink.sh"
+    file_info:
+      mode: 0755
+  - src: "/opt/qlink/run-qlink.sh"
+    dst: "/usr/bin/qlink"
+    type: "symlink"
+  - src: "/opt/qlink/qlink-agent"
+    dst: "/usr/bin/qlink-agent"
+    type: "symlink"
+  - src: "/opt/qlink/qlink-cli"
+    dst: "/usr/bin/qlink-cli"
+    type: "symlink"
+  - src: "/opt/qlink/qlink-rendezvous"
+    dst: "/usr/bin/qlink-rendezvous"
+    type: "symlink"
+  - src: "packaging/linux/dev.qlink.qlink_ui.desktop"
+    dst: "/usr/share/applications/dev.qlink.qlink_ui.desktop"
+    file_info:
+      mode: 0644
+  - src: "packaging/icons/hicolor/"
+    dst: "/usr/share/icons/hicolor"
+
+scripts:
+  preinstall: "packaging/linux/scripts/preinstall.sh"
+  postinstall: "packaging/linux/scripts/postinstall.sh"
+  postremove: "packaging/linux/scripts/postremove.sh"
