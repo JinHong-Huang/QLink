@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Custom semantic color tokens ensuring razor-sharp hierarchy in both Day (Light) & Night (Dark).
 @immutable

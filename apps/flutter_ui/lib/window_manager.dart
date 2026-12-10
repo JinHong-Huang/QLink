@@ -1,8 +1,8 @@
 import 'dart:convert';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'bridge.dart';
 import 'device_store.dart';
@@ -483,7 +483,7 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
       darkTheme: buildQlinkTheme(Brightness.dark),
       themeMode: _themeMode,
       locale: _locale,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: qlinkLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: body,
     );

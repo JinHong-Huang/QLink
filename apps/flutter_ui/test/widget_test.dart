@@ -1,7 +1,7 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qlink_ui/bridge.dart';
 import 'package:qlink_ui/device_store.dart';
 import 'package:qlink_ui/l10n/l10n.dart';
@@ -346,7 +346,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: const Locale('zh'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: qlinkLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: buildQlinkTheme(Brightness.light),
           home: Scaffold(
@@ -503,7 +503,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: const Locale('zh'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: qlinkLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: buildQlinkTheme(Brightness.light),
           home: Scaffold(
@@ -587,7 +587,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: const Locale('zh'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: qlinkLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: buildQlinkTheme(Brightness.light),
           home: Scaffold(
@@ -629,7 +629,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: const Locale('zh'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: qlinkLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: buildQlinkTheme(Brightness.light),
           home: DevicesPage(
@@ -701,7 +701,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: const Locale('zh'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: qlinkLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: buildQlinkTheme(Brightness.dark),
           home: DeviceTerminalWindowPage(
@@ -928,7 +928,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: const Locale('zh'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: qlinkLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Builder(
             builder: (ctx) => Column(
@@ -946,7 +946,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: const Locale('en'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: qlinkLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Builder(
             builder: (ctx) => Column(
