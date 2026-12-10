@@ -207,55 +207,75 @@ fn capture_os_screen(display_idx: u32) -> Result<DynamicImage> {
     // Capture lossless uncompressed BMP (fast, zero double-JPEG smearing on Retina text!),
     // falling back to PNG if BMP fails.
     let display_arg = (display_idx + 1).to_string(); // macOS screencapture -D is 1-based
+    let mut last_stderr = String::new();
     for fmt in ["bmp", "png"] {
         let tmp = std::env::temp_dir().join(format!(
             "qlink-cap-{}-d{}.{fmt}",
             std::process::id(),
             display_idx
         ));
-        let status = std::process::Command::new("screencapture")
+        let output = std::process::Command::new("screencapture")
             .args(["-x", "-t", fmt, "-D", &display_arg])
             .arg(&tmp)
-            .status()
+            .output()
             .context("run macOS screencapture")?;
-        if status.success() {
+        if output.status.success() {
             if let Ok(raw) = std::fs::read(&tmp) {
                 let _ = std::fs::remove_file(&tmp);
                 if let Ok(img) = image::load_from_memory(&raw) {
                     return Ok(img);
                 }
             }
+        } else {
+            let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if !err_txt.is_empty() {
+                last_stderr = err_txt;
+            }
         }
         let _ = std::fs::remove_file(&tmp);
     }
-    bail!("screencapture failed (check macOS Screen Recording permission)")
+    if last_stderr.is_empty() {
+        bail!("screencapture failed (check macOS Screen Recording permission)")
+    } else {
+        bail!("screencapture failed: {last_stderr} (check macOS Screen Recording permission)")
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn capture_os_window(window_id: u64) -> Result<DynamicImage> {
     let wid_arg = window_id.to_string();
+    let mut last_stderr = String::new();
     for fmt in ["bmp", "png"] {
         let tmp = std::env::temp_dir().join(format!(
             "qlink-cap-{}-w{}.{fmt}",
             std::process::id(),
             window_id
         ));
-        let status = std::process::Command::new("screencapture")
+        let output = std::process::Command::new("screencapture")
             .args(["-x", "-t", fmt, "-l", &wid_arg])
             .arg(&tmp)
-            .status()
+            .output()
             .context("run macOS screencapture -l")?;
-        if status.success() {
+        if output.status.success() {
             if let Ok(raw) = std::fs::read(&tmp) {
                 let _ = std::fs::remove_file(&tmp);
                 if let Ok(img) = image::load_from_memory(&raw) {
                     return Ok(img);
                 }
             }
+        } else {
+            let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if !err_txt.is_empty() {
+                last_stderr = err_txt;
+            }
         }
         let _ = std::fs::remove_file(&tmp);
     }
-    bail!("screencapture window {window_id} failed")
+    if last_stderr.is_empty() {
+        bail!("screencapture window {window_id} failed")
+    } else {
+        bail!("screencapture window {window_id} failed: {last_stderr}")
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -352,4 +372,14 @@ fn bgra_to_dynamic_rgb(w: u32, h: u32, bgra: &[u8]) -> DynamicImage {
 #[cfg(target_os = "windows")]
 fn capture_os_window(_window_id: u64) -> Result<DynamicImage> {
     capture_os_screen(0)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn capture_os_screen(_display_idx: u32) -> Result<DynamicImage> {
+    bail!("screen capture is unsupported on this OS")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn capture_os_window(_window_id: u64) -> Result<DynamicImage> {
+    bail!("window capture is unsupported on this OS")
 }

@@ -20,6 +20,13 @@ class HomePage extends StatefulWidget {
   final bool hostStarting;
   final String? hostError;
   final bool hostPortInUse;
+  final String? hostCaptureAlert;
+  final String? hostCaptureHint;
+  final bool macScreenRecordingMissing;
+  final bool macAccessibilityMissing;
+  final VoidCallback? onOpenScreenRecordingSettings;
+  final VoidCallback? onOpenAccessibilitySettings;
+  final VoidCallback? onRecheckPermissions;
   final Future<IssuedQuickCode?> Function(QuickCodeDuration duration)
       onIssueQuickCode;
   final VoidCallback onRevokeQuickCodes;
@@ -37,6 +44,13 @@ class HomePage extends StatefulWidget {
     this.hostStarting = false,
     this.hostError,
     this.hostPortInUse = false,
+    this.hostCaptureAlert,
+    this.hostCaptureHint,
+    this.macScreenRecordingMissing = false,
+    this.macAccessibilityMissing = false,
+    this.onOpenScreenRecordingSettings,
+    this.onOpenAccessibilitySettings,
+    this.onRecheckPermissions,
     required this.onIssueQuickCode,
     required this.onRevokeQuickCodes,
     required this.onResetHostCert,
@@ -407,6 +421,14 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
 
+          if ((widget.hostCaptureAlert != null &&
+                  widget.hostCaptureAlert!.isNotEmpty) ||
+              widget.macScreenRecordingMissing ||
+              widget.macAccessibilityMissing) ...[
+            const SizedBox(height: 12),
+            _buildPermissionGuidanceBanner(p),
+          ],
+
           const SizedBox(height: 16),
           // Clean Local Device + Public IP + conditional LAN IP Info Card
           Container(
@@ -762,6 +784,122 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPermissionGuidanceBanner(QlinkPalette p) {
+    final hasCaptureErr =
+        widget.hostCaptureAlert != null && widget.hostCaptureAlert!.isNotEmpty;
+    final needScreen = hasCaptureErr || widget.macScreenRecordingMissing;
+    final needAccess = widget.macAccessibilityMissing;
+
+    final String title;
+    if (hasCaptureErr) {
+      title = widget.hostCaptureAlert!;
+    } else if (needScreen) {
+      title = '需要开启 macOS 屏幕录制权限才能被远程观看';
+    } else {
+      title = '需要开启 macOS 辅助功能权限以支持远程键鼠控制';
+    }
+
+    final String detail;
+    if (widget.hostCaptureHint != null && widget.hostCaptureHint!.isNotEmpty) {
+      detail = widget.hostCaptureHint!;
+    } else if (needScreen && needAccess) {
+      detail =
+          '请在「系统设置 → 隐私与安全性」中开启「录屏与系统录音」和「辅助功能」；若刚刚重新编译过应用，请先删掉旧的 qlink_ui 条目再重新勾选并重启。';
+    } else if (needScreen) {
+      detail =
+          '请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中开启授权；若刚刚重新编译过应用，请先删除旧的 qlink_ui 条目再重新勾选并重启。';
+    } else {
+      detail = '请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 qlink_ui 控制电脑，否则远端无法点击或输入按键。';
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: p.warningSoft,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: p.warning.withValues(alpha: 0.48)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.shield_outlined, size: 17, color: p.warning),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: p.inkPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            detail,
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.4,
+              color: p.inkSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (needScreen && widget.onOpenScreenRecordingSettings != null)
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: widget.onOpenScreenRecordingSettings,
+                  icon: const Icon(Icons.desktop_windows_outlined, size: 15),
+                  label: const Text('前往开启录屏权限', style: TextStyle(fontSize: 11.5)),
+                ),
+              if (needAccess && widget.onOpenAccessibilitySettings != null)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: widget.onOpenAccessibilitySettings,
+                  icon: const Icon(Icons.accessibility_new_rounded, size: 15),
+                  label: const Text('前往开启辅助功能', style: TextStyle(fontSize: 11.5)),
+                ),
+              if (widget.onRecheckPermissions != null)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: widget.onRecheckPermissions,
+                  icon: const Icon(Icons.refresh_rounded, size: 15),
+                  label: const Text('重新检测', style: TextStyle(fontSize: 11.5)),
+                ),
+            ],
+          ),
         ],
       ),
     );

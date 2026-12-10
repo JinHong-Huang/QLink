@@ -1,0 +1,25 @@
+[package]
+name = "qlink-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "qlink_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+qlink-desktop = { path = "../svc-desktop", default-features = false, features = ["lite-media"] }
+qlink-net.workspace = true
+qlink-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"

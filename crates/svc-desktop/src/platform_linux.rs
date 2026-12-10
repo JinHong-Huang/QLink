@@ -346,6 +346,7 @@ struct X11InputState {
     min_keycode: u8,
     keysyms_per_keycode: usize,
     keysyms: Vec<u32>,
+    pressed_keycodes: Vec<u8>,
 }
 
 impl X11InputState {
@@ -371,6 +372,7 @@ impl X11InputState {
             min_keycode: min_kc,
             keysyms_per_keycode: map.keysyms_per_keycode.max(1) as usize,
             keysyms: map.keysyms,
+            pressed_keycodes: Vec::new(),
         })
     }
 
@@ -392,7 +394,7 @@ pub fn inject_input_linux(ev: &InputEvent, frame_w: u32, frame_h: u32) {
     if guard.is_none() {
         *guard = X11InputState::open().ok();
     }
-    if let Some(ref st) = *guard {
+    if let Some(ref mut st) = *guard {
         let ok = inject_xtest(st, ev, frame_w, frame_h).is_ok();
         if ok {
             return;
@@ -405,7 +407,7 @@ pub fn inject_input_linux(ev: &InputEvent, frame_w: u32, frame_h: u32) {
     inject_wayland_ydotool(ev);
 }
 
-fn inject_xtest(st: &X11InputState, ev: &InputEvent, frame_w: u32, frame_h: u32) -> Result<()> {
+fn inject_xtest(st: &mut X11InputState, ev: &InputEvent, frame_w: u32, frame_h: u32) -> Result<()> {
     match *ev {
         InputEvent::MouseMove { x, y, relative } => {
             if relative {
@@ -472,6 +474,13 @@ fn inject_xtest(st: &X11InputState, ev: &InputEvent, frame_w: u32, frame_h: u32)
         InputEvent::Key { scancode, pressed } => {
             if let Some(sym) = js_keycode_to_x11_keysym(scancode) {
                 if let Some(kc) = st.keysym_to_keycode(sym) {
+                    if pressed {
+                        if !st.pressed_keycodes.contains(&kc) {
+                            st.pressed_keycodes.push(kc);
+                        }
+                    } else {
+                        st.pressed_keycodes.retain(|&k| k != kc);
+                    }
                     let etype = if pressed {
                         KEY_PRESS_EVENT
                     } else {
@@ -482,16 +491,91 @@ fn inject_xtest(st: &X11InputState, ev: &InputEvent, frame_w: u32, frame_h: u32)
             }
         }
         InputEvent::Text { ref text } => {
-            for ch in text.chars() {
-                if let Some(kc) = st.keysym_to_keycode(ch as u32) {
-                    xtest::fake_input(&st.conn, KEY_PRESS_EVENT, kc, 0, x11rb::NONE, 0, 0, 0)?;
-                    xtest::fake_input(&st.conn, KEY_RELEASE_EVENT, kc, 0, x11rb::NONE, 0, 0, 0)?;
+            let shift_kc = st.keysym_to_keycode(0xFFE1);
+            let mut non_ascii = String::new();
+            let flush_non_ascii = |buf: &mut String, st: &X11InputState| -> Result<()> {
+                if buf.is_empty() {
+                    return Ok(());
                 }
+                if crate::clipboard::write_os_clipboard(buf).is_ok() {
+                    if let (Some(ctrl), Some(vk)) =
+                        (st.keysym_to_keycode(0xFFE3), st.keysym_to_keycode(b'v' as u32))
+                    {
+                        xtest::fake_input(&st.conn, KEY_PRESS_EVENT, ctrl, 0, x11rb::NONE, 0, 0, 0)?;
+                        xtest::fake_input(&st.conn, KEY_PRESS_EVENT, vk, 0, x11rb::NONE, 0, 0, 0)?;
+                        xtest::fake_input(&st.conn, KEY_RELEASE_EVENT, vk, 0, x11rb::NONE, 0, 0, 0)?;
+                        xtest::fake_input(&st.conn, KEY_RELEASE_EVENT, ctrl, 0, x11rb::NONE, 0, 0, 0)?;
+                    }
+                }
+                buf.clear();
+                Ok(())
+            };
+
+            for ch in text.chars() {
+                if let Some((sym, needs_shift)) = char_to_x11_keysym(ch) {
+                    if let Some(kc) = st.keysym_to_keycode(sym) {
+                        flush_non_ascii(&mut non_ascii, st)?;
+                        if needs_shift {
+                            if let Some(sk) = shift_kc {
+                                xtest::fake_input(&st.conn, KEY_PRESS_EVENT, sk, 0, x11rb::NONE, 0, 0, 0)?;
+                            }
+                        }
+                        xtest::fake_input(&st.conn, KEY_PRESS_EVENT, kc, 0, x11rb::NONE, 0, 0, 0)?;
+                        xtest::fake_input(&st.conn, KEY_RELEASE_EVENT, kc, 0, x11rb::NONE, 0, 0, 0)?;
+                        if needs_shift {
+                            if let Some(sk) = shift_kc {
+                                xtest::fake_input(&st.conn, KEY_RELEASE_EVENT, sk, 0, x11rb::NONE, 0, 0, 0)?;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                non_ascii.push(ch);
+            }
+            flush_non_ascii(&mut non_ascii, st)?;
+        }
+        InputEvent::ReleaseAllKeys => {
+            for kc in st.pressed_keycodes.drain(..) {
+                xtest::fake_input(&st.conn, KEY_RELEASE_EVENT, kc, 0, x11rb::NONE, 0, 0, 0)?;
             }
         }
     }
     st.conn.flush()?;
     Ok(())
+}
+
+fn char_to_x11_keysym(ch: char) -> Option<(u32, bool)> {
+    Some(match ch {
+        '\n' | '\r' => (0xFF0D, false),
+        '\t' => (0xFF09, false),
+        'a'..='z' => (ch as u32, false),
+        'A'..='Z' => ((ch as u32) + 32, true),
+        '0'..='9' | ' ' | '-' | '=' | '[' | ']' | '\\' | ';' | '\'' | ',' | '.' | '/' | '`' => {
+            (ch as u32, false)
+        }
+        '!' => (b'1' as u32, true),
+        '@' => (b'2' as u32, true),
+        '#' => (b'3' as u32, true),
+        '$' => (b'4' as u32, true),
+        '%' => (b'5' as u32, true),
+        '^' => (b'6' as u32, true),
+        '&' => (b'7' as u32, true),
+        '*' => (b'8' as u32, true),
+        '(' => (b'9' as u32, true),
+        ')' => (b'0' as u32, true),
+        '_' => (b'-' as u32, true),
+        '+' => (b'=' as u32, true),
+        '{' => (b'[' as u32, true),
+        '}' => (b']' as u32, true),
+        '|' => (b'\\' as u32, true),
+        ':' => (b';' as u32, true),
+        '"' => (b'\'' as u32, true),
+        '<' => (b',' as u32, true),
+        '>' => (b'.' as u32, true),
+        '?' => (b'/' as u32, true),
+        '~' => (b'`' as u32, true),
+        _ => return None,
+    })
 }
 
 fn js_keycode_to_x11_keysym(code: u32) -> Option<u32> {
@@ -557,8 +641,15 @@ fn inject_wayland_ydotool(ev: &InputEvent) {
             let _ = Command::new("ydotool").args(["click", code]).status();
         }
         InputEvent::Text { ref text } => {
-            let _ = Command::new("ydotool").args(["type", "--", text]).status();
+            if text.is_ascii() {
+                let _ = Command::new("ydotool").args(["type", "--", text]).status();
+            } else if crate::clipboard::write_os_clipboard(text).is_ok() {
+                let _ = Command::new("ydotool")
+                    .args(["key", "29:1", "47:1", "47:0", "29:0"])
+                    .status();
+            }
         }
+        InputEvent::ReleaseAllKeys => {}
         _ => {}
     }
 }

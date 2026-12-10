@@ -1,0 +1,244 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:qlink_ui/bridge.dart';
+import 'package:qlink_ui/keyboard_mapper.dart';
+import 'package:qlink_ui/l10n/l10n.dart';
+import 'package:qlink_ui/pages/remote_desktop_page.dart';
+import 'package:qlink_ui/remote_native_bridge.dart';
+import 'package:qlink_ui/theme.dart';
+
+class FakeRemoteControlSession implements RemoteControlSession {
+  @override
+  final int textureId = -1;
+  @override
+  final String target = '192.168.1.10:21116';
+  @override
+  final ValueNotifier<Size> videoSize = ValueNotifier(const Size(2560, 1440));
+  @override
+  final ValueNotifier<LiveTelemetry?> telemetry = ValueNotifier(
+    const LiveTelemetry(
+      sessionId: 'test-1',
+      rttMs: 2,
+      actualFps: 60.0,
+      targetFps: 60,
+      width: 2560,
+      height: 1440,
+      quality: 90,
+      lastFrameKb: 18,
+      strategyLabel: '2K 超清',
+      autoFps: false,
+      autoClarity: false,
+      autoQuality: false,
+      policyFps: 60,
+      policyWidth: 2560,
+      policyQuality: 90,
+      transportLabel: 'QUIC-TLS',
+      targetsCount: 1,
+      framesSent: 120,
+    ),
+  );
+  @override
+  final ValueNotifier<PeerMetadata?> peerMeta = ValueNotifier(null);
+  @override
+  final ValueNotifier<String> codecLabel = ValueNotifier('HEVC 硬解');
+  @override
+  final ValueNotifier<bool> connected = ValueNotifier(true);
+  @override
+  final ValueNotifier<String?> errorMessage = ValueNotifier(null);
+  @override
+  final ValueNotifier<bool> closed = ValueNotifier(false);
+
+  final List<String> events = [];
+
+  @override
+  void sendMouseMove(int x, int y, {bool relative = true}) {
+    events.add('move:$x,$y,$relative');
+  }
+
+  @override
+  void sendMouseButton(int button, bool pressed) {
+    events.add('btn:$button,$pressed');
+  }
+
+  @override
+  void sendMouseWheel(int dx, int dy) {
+    events.add('wheel:$dx,$dy');
+  }
+
+  @override
+  void sendKey(int scancode, bool pressed) {
+    events.add('key:$scancode,$pressed');
+  }
+
+  @override
+  void sendKeyTap(int scancode) {
+    sendKey(scancode, true);
+    sendKey(scancode, false);
+  }
+
+  @override
+  void sendCombo(List<int> modifiers, int keyCode, {bool shift = false}) {
+    for (final m in modifiers) {
+      sendKey(m, true);
+    }
+    if (shift) sendKey(QlinkKeyCodes.shift, true);
+    sendKeyTap(keyCode);
+    if (shift) sendKey(QlinkKeyCodes.shift, false);
+    for (final m in modifiers.reversed) {
+      sendKey(m, false);
+    }
+  }
+
+  @override
+  void sendText(String text) {
+    events.add('text:$text');
+  }
+
+  @override
+  void releaseAllKeys() {
+    events.add('release_all');
+  }
+
+  @override
+  void sendPolicy({
+    int? fps,
+    int? maxWidth,
+    int? quality,
+    String? preset,
+    String? codec,
+  }) {
+    events.add('policy:$fps,$maxWidth,$quality,$preset,$codec');
+  }
+
+  @override
+  void requestKeyframe() {
+    events.add('keyframe');
+  }
+
+  @override
+  Future<void> stop() async {
+    events.add('stop');
+  }
+}
+
+void main() {
+  test('keyboard mapper covers letters, digits, F1-F12, and ASCII combos', () {
+    expect(physicalKeyToJsKeyCode(PhysicalKeyboardKey.keyA), 65);
+    expect(physicalKeyToJsKeyCode(PhysicalKeyboardKey.keyZ), 90);
+    expect(physicalKeyToJsKeyCode(PhysicalKeyboardKey.digit0), 48);
+    expect(physicalKeyToJsKeyCode(PhysicalKeyboardKey.f1), 112);
+    expect(physicalKeyToJsKeyCode(PhysicalKeyboardKey.f12), 123);
+    expect(physicalKeyToJsKeyCode(PhysicalKeyboardKey.escape), 27);
+    expect(physicalKeyToJsKeyCode(PhysicalKeyboardKey.metaLeft), 91);
+
+    final lowerC = asciiCharToKeyCombo('c');
+    expect(lowerC, (keyCode: 67, needsShift: false));
+    final upperA = asciiCharToKeyCombo('A');
+    expect(upperA, (keyCode: 65, needsShift: true));
+    final bang = asciiCharToKeyCombo('!');
+    expect(bang, (keyCode: 49, needsShift: true));
+  });
+
+  testWidgets(
+    'RemoteDesktopPage renders macOS shortcut labels, sticky modifiers, virtual keyboard, and IME text',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fake = FakeRemoteControlSession();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildQlinkTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: RemoteDesktopPage(
+            session: fake,
+            title: 'macmini',
+            initialPeerOs: 'macos',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // macOS-specific modifier badges & copy/paste shortcuts
+      expect(find.text('⌘Cmd'), findsOneWidget);
+      expect(find.text('⌥Opt'), findsOneWidget);
+      expect(find.text('⌘C'), findsOneWidget);
+
+      // Tap sticky Cmd once -> tap Esc -> one-shot Cmd releases automatically
+      await tester.tap(find.text('⌘Cmd'));
+      await tester.pump();
+      expect(fake.events.contains('key:91,true'), isTrue);
+
+      await tester.tap(find.text('Esc'));
+      await tester.pump();
+      expect(fake.events.contains('key:27,true'), isTrue);
+      expect(fake.events.contains('key:27,false'), isTrue);
+      expect(fake.events.contains('key:91,false'), isTrue);
+
+      // Open virtual PC keyboard and tap 'Q'
+      await tester.tap(find.text('PC键'));
+      await tester.pump();
+      expect(find.text('Space'), findsOneWidget);
+      await tester.tap(find.text('Q'));
+      await tester.pump();
+      expect(fake.events.contains('key:81,true'), isTrue);
+      expect(fake.events.contains('key:81,false'), isTrue);
+
+      // Dispose releases all keys & stops session cleanly
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(fake.events.contains('release_all'), isTrue);
+      expect(fake.events.contains('stop'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'RemoteDesktopPage shows capture error reason and clears when error resets',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fake = FakeRemoteControlSession();
+      fake.telemetry.value = null;
+      fake.videoSize.value = const Size(1920, 1080);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildQlinkTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: RemoteDesktopPage(
+            session: fake,
+            title: 'macmini',
+            initialPeerOs: 'macos',
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('正在等待远端视频流...'), findsOneWidget);
+
+      fake.errorMessage.value =
+          '被控端 macOS 录屏权限被系统拒绝（TCC）\n请在系统设置中重新勾选授权';
+      await tester.pump();
+
+      expect(find.text('无法获取远端画面'), findsOneWidget);
+      expect(find.text('被控端 macOS 录屏权限被系统拒绝（TCC）'), findsOneWidget);
+      expect(find.text('请在系统设置中重新勾选授权'), findsOneWidget);
+
+      await tester.tap(find.text('刷新重试'));
+      await tester.pump();
+      expect(fake.events.contains('keyframe'), isTrue);
+
+      fake.errorMessage.value = null;
+      await tester.pump();
+      expect(find.text('无法获取远端画面'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+}

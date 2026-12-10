@@ -792,7 +792,32 @@ async fn main() -> Result<()> {
                                     println!("[遥测] {j}");
                                 }
                             }
+                            ControlMsg::RemoteDesktopStatus {
+                                code,
+                                message,
+                                hint,
+                                ..
+                            } => {
+                                v_stats.set_stream_error(&code, &message, &hint);
+                                if code == "ok" || message.is_empty() {
+                                    println!("[远控恢复]");
+                                } else {
+                                    println!(
+                                        "[远控告警] {}",
+                                        serde_json::json!({
+                                            "code": code,
+                                            "message": message,
+                                            "hint": hint,
+                                        })
+                                    );
+                                }
+                            }
                             ControlMsg::Error { message } => {
+                                v_stats.set_stream_error(
+                                    "remote_error",
+                                    &message,
+                                    "请检查被控端状态后重新连接。",
+                                );
                                 eprintln!("[远控错误] {message}");
                                 break;
                             }

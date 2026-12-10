@@ -3,8 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show Locale;
 
+import 'package:flutter/services.dart';
+
 import 'device_store.dart';
 import 'l10n/generated/app_localizations.dart';
+import 'remote_native_bridge.dart';
 
 final AppLocalizations _defaultL10n = lookupAppLocalizations(const Locale('zh'));
 
@@ -1003,8 +1006,74 @@ class InteractiveShellSession {
 const _utf8LenientCodec = Utf8Codec(allowMalformed: true);
 const _utf8LenientDecoder = Utf8Decoder(allowMalformed: true);
 
+class MacPermissionStatus {
+  final bool screenRecording;
+  final bool accessibility;
+
+  const MacPermissionStatus({
+    required this.screenRecording,
+    required this.accessibility,
+  });
+}
+
 /// Bridge from Flutter UI to the compiled Rust `qlink-cli` and `qlink-agent` binaries.
 class QlinkBridge {
+  static const MethodChannel _macWindowChannel = MethodChannel('qlink/window');
+
+  static Future<MacPermissionStatus> checkMacPermissions() async {
+    if (!Platform.isMacOS) {
+      return const MacPermissionStatus(
+        screenRecording: true,
+        accessibility: true,
+      );
+    }
+    try {
+      final res = await _macWindowChannel.invokeMapMethod<String, dynamic>(
+        'checkMacPermissions',
+      );
+      return MacPermissionStatus(
+        screenRecording: res?['screenRecording'] as bool? ?? true,
+        accessibility: res?['accessibility'] as bool? ?? true,
+      );
+    } on MissingPluginException {
+      return const MacPermissionStatus(
+        screenRecording: true,
+        accessibility: true,
+      );
+    } catch (_) {
+      return const MacPermissionStatus(
+        screenRecording: true,
+        accessibility: true,
+      );
+    }
+  }
+
+  static Future<bool> requestMacScreenRecording() async {
+    if (!Platform.isMacOS) return true;
+    try {
+      return await _macWindowChannel.invokeMethod<bool>(
+            'requestScreenRecording',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> openMacPrivacySettings({
+    bool accessibility = false,
+  }) async {
+    if (!Platform.isMacOS) return false;
+    try {
+      return await _macWindowChannel.invokeMethod<bool>(
+            'openPrivacySettings',
+            {'pane': accessibility ? 'accessibility' : 'screen'},
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
   static String _binFileName(String name) =>
       Platform.isWindows ? '$name.exe' : name;
 
@@ -1057,6 +1126,15 @@ class QlinkBridge {
 
   static String _dataDir(String sub) {
     final sep = Platform.pathSeparator;
+    if (Platform.isAndroid && AndroidRemoteController.cachedDataDir.isNotEmpty) {
+      final dir = Directory('${AndroidRemoteController.cachedDataDir}$sep$sub');
+      if (!dir.existsSync()) {
+        try {
+          dir.createSync(recursive: true);
+        } catch (_) {}
+      }
+      return dir.path;
+    }
     final base = Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
         Directory.systemTemp.path;
@@ -1211,6 +1289,7 @@ class QlinkBridge {
     bool resetCert = false,
     required void Function(LocalAgentInfo info) onInfo,
     void Function(IssuedQuickCode code)? onQuickCodeIssued,
+    void Function(String? code, String? message, String? hint)? onCaptureAlert,
     required void Function(String line) onLog,
     required void Function(int exitCode) onExit,
   }) async {
@@ -1271,6 +1350,24 @@ class QlinkBridge {
               onInfo(info);
               onQuickCodeIssued?.call(issued);
             }
+            return;
+          }
+          if (t.startsWith('[采集告警]')) {
+            try {
+              final m = jsonDecode(t.replaceFirst('[采集告警]', '').trim())
+                  as Map<String, dynamic>;
+              onCaptureAlert?.call(
+                m['code']?.toString(),
+                m['message']?.toString(),
+                m['hint']?.toString(),
+              );
+            } catch (_) {}
+            onLog(line);
+            return;
+          }
+          if (t.startsWith('[采集恢复]')) {
+            onCaptureAlert?.call(null, null, null);
+            onLog(line);
             return;
           }
           if (t.startsWith('[连接码统计]')) {
@@ -1393,6 +1490,9 @@ class QlinkBridge {
   }
 
   Future<List<DiscoveredPeer>> discoverLan() async {
+    if (Platform.isAndroid) {
+      return AndroidRemoteController.discoverLan();
+    }
     try {
       final bin = resolveBinary('qlink-cli');
       final res = await Process.run(
@@ -1451,6 +1551,18 @@ class QlinkBridge {
     int count = 3,
     bool mediaTest = false,
   }) async {
+    if (Platform.isAndroid) {
+      return AndroidRemoteController.probeDevice(
+        target: target,
+        pin: pin,
+        certFingerprint: certFingerprint,
+        lanHint: lanHint,
+        plaintext: plaintext,
+        settings: settings,
+        count: count,
+        mediaTest: mediaTest,
+      );
+    }
     try {
       final bin = resolveBinary('qlink-cli');
       final args = [
@@ -1916,6 +2028,7 @@ class QlinkBridge {
     required void Function(String controlUrl) onControlUrl,
     void Function(LiveTelemetry telemetry)? onTelemetry,
     void Function(PeerMetadata meta)? onPeerConnected,
+    void Function(String? code, String? message, String? hint)? onControlAlert,
     required void Function(int exitCode) onExit,
   }) async {
     final bin = resolveBinary('qlink-cli');
@@ -1949,6 +2062,19 @@ class QlinkBridge {
             if (tel != null) onTelemetry?.call(tel);
             return;
           }
+          if (line.startsWith('[远控告警]')) {
+            try {
+              final m = jsonDecode(line.replaceFirst('[远控告警]', '').trim())
+                  as Map<String, dynamic>;
+              onControlAlert?.call(
+                m['code']?.toString(),
+                m['message']?.toString(),
+                m['hint']?.toString(),
+              );
+            } catch (_) {}
+          } else if (line.startsWith('[远控恢复]')) {
+            onControlAlert?.call(null, null, null);
+          }
           onLog(line);
           if (line.startsWith('[控制窗口]')) {
             onControlUrl(line.replaceFirst('[控制窗口]', '').trim());
@@ -1964,6 +2090,16 @@ class QlinkBridge {
             );
             if (meta != null) onPeerConnected?.call(meta);
             return;
+          }
+          final t = line.trim();
+          if (t.startsWith('[远控错误]') || t.startsWith('[错误]')) {
+            final msg = t
+                .replaceFirst('[远控错误]', '')
+                .replaceFirst('[错误]', '')
+                .trim();
+            if (msg.isNotEmpty) {
+              onControlAlert?.call('remote_error', msg, null);
+            }
           }
           onLog(line);
         });

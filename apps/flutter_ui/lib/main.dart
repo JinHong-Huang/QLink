@@ -12,7 +12,9 @@ import 'l10n/l10n.dart';
 import 'pages/devices_page.dart';
 import 'pages/home_page.dart';
 import 'pages/present_page.dart';
+import 'pages/remote_desktop_page.dart';
 import 'pages/settings_page.dart';
+import 'remote_native_bridge.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'widgets/device_card.dart';
@@ -21,32 +23,40 @@ import 'window_manager.dart';
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  WindowController? currentWindow;
-  ToolWindowPayload? toolPayload;
-  try {
-    currentWindow = await WindowController.fromCurrentEngine();
-    toolPayload = ToolWindowPayload.tryDecode(currentWindow.arguments);
-  } catch (_) {}
+  String? androidStorePath;
+  if (Platform.isAndroid) {
+    final dataDir = await AndroidRemoteController.initDataDir();
+    if (dataDir.isNotEmpty) {
+      androidStorePath = '$dataDir/devices.json';
+    }
+  } else {
+    WindowController? currentWindow;
+    ToolWindowPayload? toolPayload;
+    try {
+      currentWindow = await WindowController.fromCurrentEngine();
+      toolPayload = ToolWindowPayload.tryDecode(currentWindow.arguments);
+    } catch (_) {}
 
-  if (toolPayload != null) {
-    await QlinkNativeWindow.setSize(
-      toolPayload.width,
-      toolPayload.height,
-      center: true,
-    );
-    await QlinkNativeWindow.setTitle(toolPayload.title);
-    runApp(
-      QlinkToolWindowApp(
-        payload: toolPayload,
-        windowController: currentWindow,
-      ),
-    );
-    await currentWindow?.show();
-    await QlinkNativeWindow.focus();
-    return;
+    if (toolPayload != null) {
+      await QlinkNativeWindow.setSize(
+        toolPayload.width,
+        toolPayload.height,
+        center: true,
+      );
+      await QlinkNativeWindow.setTitle(toolPayload.title);
+      runApp(
+        QlinkToolWindowApp(
+          payload: toolPayload,
+          windowController: currentWindow,
+        ),
+      );
+      await currentWindow?.show();
+      await QlinkNativeWindow.focus();
+      return;
+    }
   }
 
-  runApp(const QlinkApp());
+  runApp(QlinkApp(deviceStorePath: androidStorePath));
 }
 
 class QlinkApp extends StatefulWidget {
@@ -128,7 +138,7 @@ class QlinkShell extends StatefulWidget {
   State<QlinkShell> createState() => _QlinkShellState();
 }
 
-class _QlinkShellState extends State<QlinkShell> {
+class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
   final _bridge = QlinkBridge();
   late final QlinkWindowCoordinator _windowCoordinator;
   late final DeviceStore _deviceStore;
@@ -161,10 +171,16 @@ class _QlinkShellState extends State<QlinkShell> {
   bool _hostStarting = false;
   String? _hostError;
   bool _hostPortInUse = false;
+  String? _hostCaptureAlert;
+  String? _hostCaptureHint;
+  bool _macScreenRecordingMissing = false;
+  bool _macAccessibilityMissing = false;
   Completer<IssuedQuickCode>? _pendingQuickCodeCompleter;
 
   // Remote Control window live session state
   ManagedProcess? _activeControl;
+  String? _lastControlError;
+  String _lastControlLog = '';
   int _controlFps = 0; // 0 = Auto
   int _controlWidth = -1; // -1 = Auto
   int _controlQuality = 0; // 0 = Auto
@@ -195,28 +211,76 @@ class _QlinkShellState extends State<QlinkShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (Platform.isAndroid) {
+      _navIndex = 1;
+    }
     _windowCoordinator = widget.windowCoordinator ?? QlinkWindowCoordinator();
     _deviceStore = DeviceStore(customPath: widget.deviceStorePath);
     _deviceStore.load();
-    _windowCoordinator.listenPeerUpdates((meta, usedPin, usedPlaintext) {
-      if (!mounted) return;
-      setState(() {
-        _recordConnectedPeer(
-          meta,
-          usedPin: usedPin.isNotEmpty ? usedPin : null,
-          usedPlaintext: usedPlaintext,
-        );
+    if (!Platform.isAndroid) {
+      _windowCoordinator.listenPeerUpdates((meta, usedPin, usedPlaintext) {
+        if (!mounted) return;
+        setState(() {
+          _recordConnectedPeer(
+            meta,
+            usedPin: usedPin.isNotEmpty ? usedPin : null,
+            usedPlaintext: usedPlaintext,
+          );
+        });
       });
-    });
+    }
     if (widget.autoProbeOnInit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _loadLocalHostInfo();
+        if (!Platform.isAndroid) {
+          _refreshMacPermissions();
+          _loadLocalHostInfo();
+        }
         if (_deviceStore.devices.isNotEmpty) {
           _refreshAllDevices(mediaTest: false);
         }
       });
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && Platform.isMacOS && mounted) {
+      _refreshMacPermissions();
+    }
+  }
+
+  Future<void> _refreshMacPermissions() async {
+    final st = await QlinkBridge.checkMacPermissions();
+    if (!mounted) return;
+    setState(() {
+      _macScreenRecordingMissing = !st.screenRecording;
+      _macAccessibilityMissing = !st.accessibility;
+      if (st.screenRecording &&
+          _hostCaptureAlert != null &&
+          _hostCaptureAlert!.contains('TCC')) {
+        // Keep alert only if active capture still emits it; permission check alone may cache pre-restart status.
+      }
+    });
+  }
+
+  Future<void> _openMacScreenRecordingGuide() async {
+    await QlinkBridge.requestMacScreenRecording();
+    await QlinkBridge.openMacPrivacySettings(accessibility: false);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          '请在系统设置「录屏与系统录音」中删除旧的 qlink_ui 后重新勾选授权，并重启应用。',
+        ),
+        duration: Duration(seconds: 6),
+      ),
+    );
+  }
+
+  Future<void> _openMacAccessibilityGuide() async {
+    await QlinkBridge.openMacPrivacySettings(accessibility: true);
   }
 
   String _currentThemeSlug() => switch (widget.themeMode) {
@@ -244,6 +308,7 @@ class _QlinkShellState extends State<QlinkShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _windowCoordinator.closeAllToolWindows();
     _uiRev.dispose();
     _hostProc?.stop();
@@ -841,6 +906,39 @@ class _QlinkShellState extends State<QlinkShell> {
             _hostInfo.activeGrants = code.activeGrants;
           });
         },
+        onCaptureAlert: (code, message, hint) {
+          if (!mounted) return;
+          final hasErr =
+              code != null && code.isNotEmpty && message != null && message.isNotEmpty;
+          setState(() {
+            if (hasErr) {
+              _hostCaptureAlert = message;
+              _hostCaptureHint = hint;
+              if (code == 'permission_denied') {
+                _macScreenRecordingMissing = true;
+              }
+            } else {
+              _hostCaptureAlert = null;
+              _hostCaptureHint = null;
+              _macScreenRecordingMissing = false;
+            }
+          });
+          if (hasErr && _navIndex != 0) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('$message（请切回「主页」查看权限引导）'),
+                action: SnackBarAction(
+                  label: '去授权',
+                  onPressed: () {
+                    setState(() => _navIndex = 0);
+                    _openMacScreenRecordingGuide();
+                  },
+                ),
+                duration: const Duration(seconds: 6),
+              ),
+            );
+          }
+        },
         onLog: (line) {
           if (!mounted) return;
           if (line.trim().isNotEmpty) {
@@ -868,10 +966,13 @@ class _QlinkShellState extends State<QlinkShell> {
         _hostStarting = false;
         _hostError = null;
         _hostPortInUse = false;
+        _hostCaptureAlert = null;
+        _hostCaptureHint = null;
         _consoleLog = resetCert
             ? 'Local Ed25519 certificate reset & qlink-agent restarted on :${_hostConfig.port}'
             : 'Local qlink-agent started on :${_hostConfig.port}';
       });
+      _refreshMacPermissions();
     } on HostStartException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -1035,9 +1136,88 @@ class _QlinkShellState extends State<QlinkShell> {
     final pin = _pinCtrl.text.trim();
     final fp = _activeCertFp;
     final plain = _usePlaintext;
+
+    if (Platform.isAndroid) {
+      setState(() {
+        _controllingTarget = target;
+        _consoleLog = 'Opening Flutter self-rendered remote view for $target ...';
+      });
+      try {
+        final session = await AndroidRemoteController.startRemoteControl(
+          target: target,
+          pin: pin,
+          certFingerprint: fp,
+          lanHint: _activeLanHint,
+          plaintext: plain,
+          settings: _settings,
+          fps: _controlFps,
+          quality: _controlQuality,
+          width: _controlWidth,
+        );
+        void onMeta() {
+          final meta = session.peerMeta.value;
+          if (meta != null && mounted) {
+            setState(() {
+              _recordConnectedPeer(
+                meta,
+                usedPin: pin,
+                usedPlaintext: plain,
+              );
+            });
+          }
+        }
+        void onTel() {
+          final tel = session.telemetry.value;
+          if (tel != null) {
+            _controlFps = tel.policyFps;
+            _controlWidth = tel.policyWidth;
+            _controlQuality = tel.policyQuality;
+          }
+        }
+        session.peerMeta.addListener(onMeta);
+        session.telemetry.addListener(onTel);
+        if (!mounted) {
+          await session.stop();
+          return;
+        }
+        final saved = _deviceStore.findMatch(address: target, deviceId: target);
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => RemoteDesktopPage(
+              session: session,
+              title: saved?.displayTitle ?? target,
+              initialPeerOs: saved?.osType ?? '',
+              initialFps: _controlFps,
+              initialWidth: _controlWidth,
+              initialQuality: _controlQuality,
+            ),
+          ),
+        );
+        session.peerMeta.removeListener(onMeta);
+        session.telemetry.removeListener(onTel);
+        await session.stop();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('远程控制启动失败: $e')),
+          );
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _controllingTarget = null;
+            _consoleLog = 'Remote control closed';
+          });
+        }
+      }
+      return;
+    }
+
     _activeControl?.stop();
     setState(() {
       _controllingTarget = target;
+      _lastControlError = null;
+      _lastControlLog = '';
       _consoleLog = 'Launching remote control window for $target ...';
     });
     try {
@@ -1054,7 +1234,12 @@ class _QlinkShellState extends State<QlinkShell> {
         theme: _currentThemeSlug(),
         onLog: (line) {
           if (!mounted) return;
-          setState(() => _consoleLog = line);
+          setState(() {
+            _consoleLog = line;
+            if (line.trim().isNotEmpty && !line.startsWith('[遥测]')) {
+              _lastControlLog = line.trim();
+            }
+          });
         },
         onControlUrl: (_) {},
         onPeerConnected: (meta) {
@@ -1067,6 +1252,30 @@ class _QlinkShellState extends State<QlinkShell> {
             );
           });
         },
+        onControlAlert: (code, message, hint) {
+          if (!mounted) return;
+          final hasErr =
+              code != null && code.isNotEmpty && message != null && message.isNotEmpty;
+          setState(() {
+            if (hasErr) {
+              _lastControlError = (hint != null && hint.isNotEmpty)
+                  ? '$message\n$hint'
+                  : message;
+            } else {
+              _lastControlError = null;
+            }
+          });
+          if (hasErr) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  (hint != null && hint.isNotEmpty) ? '$message：$hint' : message,
+                ),
+                duration: const Duration(seconds: 6),
+              ),
+            );
+          }
+        },
         onTelemetry: (tel) {
           if (!mounted) return;
           _controlFps = tel.policyFps;
@@ -1075,11 +1284,21 @@ class _QlinkShellState extends State<QlinkShell> {
         },
         onExit: (code) {
           if (!mounted) return;
+          final errReason = _lastControlError ??
+              (_lastControlLog.isNotEmpty ? _lastControlLog : null);
           setState(() {
             _activeControl = null;
             _controllingTarget = null;
             _consoleLog = 'Remote control closed (exit=$code)';
           });
+          if (code != 0 && errReason != null && errReason.isNotEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('远程控制失败（exit=$code）：$errReason'),
+                duration: const Duration(seconds: 6),
+              ),
+            );
+          }
         },
       );
       if (!mounted) return;
@@ -1090,6 +1309,9 @@ class _QlinkShellState extends State<QlinkShell> {
         _controllingTarget = null;
         _consoleLog = 'Failed to open remote control: $e';
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('远程控制启动失败：$e')),
+      );
     }
   }
 
@@ -1309,6 +1531,13 @@ class _QlinkShellState extends State<QlinkShell> {
           hostStarting: _hostStarting,
           hostError: _hostError,
           hostPortInUse: _hostPortInUse,
+          hostCaptureAlert: _hostCaptureAlert,
+          hostCaptureHint: _hostCaptureHint,
+          macScreenRecordingMissing: _macScreenRecordingMissing,
+          macAccessibilityMissing: _macAccessibilityMissing,
+          onOpenScreenRecordingSettings: _openMacScreenRecordingGuide,
+          onOpenAccessibilitySettings: _openMacAccessibilityGuide,
+          onRecheckPermissions: _refreshMacPermissions,
           onIssueQuickCode: _issueQuickCode,
           onRevokeQuickCodes: _revokeQuickCodes,
           onResetHostCert: _resetHostCert,

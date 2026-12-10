@@ -59,7 +59,7 @@ impl MediaGopSender {
     ) -> Result<()> {
         if is_keyframe || self.active_stream.is_none() {
             if let Some(mut old) = self.active_stream.take() {
-                let _ = old.finish();
+                let _ = old.reset(0u32.into());
             }
             self.gop_id = self.gop_id.wrapping_add(1).max(1);
             let mut s = session
@@ -279,6 +279,7 @@ impl QlinkSession {
                     let mut fhdr = [0u8; 8];
                     loop {
                         if lg.load(Ordering::Relaxed) > gop_id {
+                            let _ = recv.stop(0u32.into());
                             break;
                         }
                         if recv.read_exact(&mut fhdr).await.is_err() {
@@ -294,6 +295,7 @@ impl QlinkSession {
                             break;
                         }
                         if lg.load(Ordering::Relaxed) > gop_id {
+                            let _ = recv.stop(0u32.into());
                             break;
                         }
                         cb(frame_id, stream_tag, Bytes::from(buf));

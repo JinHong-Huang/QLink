@@ -1,4 +1,4 @@
-.PHONY: help build release test check run-rendezvous run-agent flutter-test flutter-run loong64
+.PHONY: help build release test check run-rendezvous run-agent flutter-test flutter-run loong64 android-libs android-apk
 
 help:
 	@echo "QLink Pure Rust Workspace + Flutter UI"
@@ -10,6 +10,8 @@ help:
 	@echo "  make run-rendezvous  - 启动自建公网信令/STUN/中继服务 (:21115)"
 	@echo "  make run-agent       - 启动本机被控端 (:21116)"
 	@echo "  make loong64         - 交叉编译龙芯 LoongArch64 musl 静态包 (需安装 zig + cargo-zigbuild)"
+	@echo "  make android-libs    - 交叉编译 Android JNI 原生库 libqlink_ffi.so (arm64-v8a + x86_64)"
+	@echo "  make android-apk     - 编译 Android 远控 APK (含 Rust QUIC + MediaCodec 硬解)"
 
 build:
 	cargo build --workspace
@@ -39,3 +41,9 @@ run-agent:
 loong64:
 	rustup target add loongarch64-unknown-linux-musl
 	cargo zigbuild --release --target loongarch64-unknown-linux-musl --bin qlink-agent --bin qlink-cli --bin qlink-rendezvous
+
+android-libs:
+	cargo ndk -t arm64-v8a -t x86_64 -o apps/flutter_ui/android/app/src/main/jniLibs build -p qlink-ffi --release --platform 24
+
+android-apk: android-libs
+	cd apps/flutter_ui && flutter build apk --release

@@ -60,6 +60,9 @@ pub struct ViewerStatus {
     pub allow_policy_control: bool,
     pub is_remote_control: bool,
     pub theme: String,
+    pub error_code: String,
+    pub error_message: String,
+    pub error_hint: String,
 }
 
 impl Default for ViewerStatus {
@@ -92,6 +95,9 @@ impl Default for ViewerStatus {
             allow_policy_control: false,
             is_remote_control: false,
             theme: "system".to_string(),
+            error_code: String::new(),
+            error_message: String::new(),
+            error_hint: String::new(),
         }
     }
 }
@@ -294,6 +300,27 @@ impl LocalViewerServer {
         self.inner.status.write().theme = normalize_viewer_theme(theme);
     }
 
+    pub fn set_stream_error(&self, code: &str, message: &str, hint: &str) {
+        let mut st = self.inner.status.write();
+        if code.is_empty() || code == "ok" || message.is_empty() {
+            st.error_code.clear();
+            st.error_message.clear();
+            st.error_hint.clear();
+            if st.frames_received == 0 {
+                st.codec_label = "等待视频...".to_string();
+            }
+        } else {
+            st.error_code = code.to_string();
+            st.error_message = message.to_string();
+            st.error_hint = hint.to_string();
+            st.codec_label = if code == "permission_denied" {
+                "⚠️ 权限被拒".to_string()
+            } else {
+                "⚠️ 采集失败".to_string()
+            };
+        }
+    }
+
     pub fn start_presentation(
         &self,
         session_id: String,
@@ -316,6 +343,10 @@ impl LocalViewerServer {
             st.total_bytes = 0;
             st.is_remote_control = false;
             st.allow_policy_control = has_policy && display_mode == PresentDisplayMode::Windowed;
+            st.error_code.clear();
+            st.error_message.clear();
+            st.error_hint.clear();
+            st.codec_label = "等待视频...".to_string();
         }
         {
             let mut gop = self.inner.latest_gop.write();
@@ -360,6 +391,10 @@ impl LocalViewerServer {
             st.total_bytes = 0;
             st.is_remote_control = true;
             st.allow_policy_control = true;
+            st.error_code.clear();
+            st.error_message.clear();
+            st.error_hint.clear();
+            st.codec_label = "等待视频...".to_string();
         }
         {
             let mut gop = self.inner.latest_gop.write();
@@ -470,6 +505,9 @@ impl LocalViewerServer {
             st.frames_received += 1;
             st.last_frame_kb = kb;
             st.total_bytes = st.total_bytes.saturating_add(wire_len);
+            st.error_code.clear();
+            st.error_message.clear();
+            st.error_hint.clear();
             st.codec_label = if dec.kind.is_hevc() {
                 "HEVC 帧间硬编".to_string()
             } else if dec.kind.is_h264() {
@@ -836,8 +874,8 @@ async fn handle_http(mut stream: TcpStream, inner: Arc<Inner>) -> Result<()> {
                     let _ = tx.send(());
                 }
             } else {
-                for pkt in cached {
-                    if stream.write_all(&pkt).await.is_err() {
+                for pkt in &cached {
+                    if stream.write_all(pkt).await.is_err() {
                         return Ok(());
                     }
                 }
@@ -846,6 +884,11 @@ async fn handle_http(mut stream: TcpStream, inner: Arc<Inner>) -> Result<()> {
 
             let (mut rd, mut wr) = stream.into_split();
             let mut eof_buf = [0u8; 16];
+            let mut last_kf_req: Option<Instant> = if cached.is_empty() || cached_truncated {
+                Some(Instant::now())
+            } else {
+                None
+            };
             loop {
                 tokio::select! {
                     r = rd.read(&mut eof_buf) => {
@@ -876,8 +919,14 @@ async fn handle_http(mut stream: TcpStream, inner: Arc<Inner>) -> Result<()> {
                             }
                             Err(broadcast::error::RecvError::Lagged(_)) => {
                                 waiting_for_key = true;
-                                if let Some(ref tx) = *inner.keyframe_tx.lock() {
-                                    let _ = tx.send(());
+                                let should_req = last_kf_req
+                                    .map(|t| t.elapsed() >= Duration::from_millis(1000))
+                                    .unwrap_or(true);
+                                if should_req {
+                                    last_kf_req = Some(Instant::now());
+                                    if let Some(ref tx) = *inner.keyframe_tx.lock() {
+                                        let _ = tx.send(());
+                                    }
                                 }
                             }
                             Err(broadcast::error::RecvError::Closed) => break,
@@ -993,6 +1042,13 @@ pub fn launch_viewer_window(url: &str, mode: PresentDisplayMode) -> Option<Child
             .arg("--disable-component-update")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(target_os = "linux")]
+        {
+            cmd.arg("--enable-gpu-rasterization")
+                .arg("--ignore-gpu-blocklist")
+                .arg("--enable-zero-copy")
+                .arg("--enable-features=VaapiVideoDecoder,VaapiVideoDecodeLinuxGL");
+        }
         match mode {
             PresentDisplayMode::Windowed => {
                 cmd.arg(format!("--app={url}"))
@@ -1035,6 +1091,11 @@ pub fn launch_viewer_window(url: &str, mode: PresentDisplayMode) -> Option<Child
             .stderr(Stdio::null())
             .spawn()
             .ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (url, mode);
+        None
     }
 }
 
@@ -1196,6 +1257,33 @@ const VIEWER_HTML: &str = r#"<!doctype html>
   .idle { text-align: center; color: var(--ink-secondary); }
   .idle h2 { color: var(--ink-primary); margin-bottom: 8px; }
 
+  .status-overlay {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding: 20px; z-index: 15; pointer-events: auto;
+  }
+  .status-card {
+    width: 100%; max-width: 520px; background: var(--bg-panel); border: 1px solid var(--border-panel);
+    border-radius: 16px; padding: 20px 22px; box-shadow: var(--shadow-panel);
+    backdrop-filter: blur(18px); color: var(--ink-body);
+  }
+  .status-card.is-error { border-color: rgba(248, 113, 113, 0.58); }
+  .status-card.is-warn { border-color: rgba(251, 191, 36, 0.52); }
+  .status-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .status-icon { font-size: 20px; line-height: 1; }
+  .status-spinner {
+    width: 18px; height: 18px; border-radius: 50%;
+    border: 2.5px solid var(--border-btn); border-top-color: var(--brand-accent);
+    animation: qspin .85s linear infinite; flex-shrink: 0;
+  }
+  @keyframes qspin { to { transform: rotate(360deg); } }
+  .status-title { font-size: 15px; font-weight: 700; color: var(--ink-primary); }
+  .status-msg { font-size: 13px; line-height: 1.55; color: var(--ink-body); }
+  .status-hint {
+    margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: 12px; line-height: 1.55;
+    background: var(--bg-metric); border: 1px solid var(--border-metric); color: var(--ink-secondary);
+  }
+  .status-actions { margin-top: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
   .policy-panel {
     position: absolute; top: 12px; right: 14px; width: 356px; max-width: calc(100% - 28px);
     background: var(--bg-panel); border: 1px solid var(--border-panel);
@@ -1254,6 +1342,20 @@ const VIEWER_HTML: &str = r#"<!doctype html>
     <div class="idle" id="idle" style="display:none">
       <h2 id="idleTitle">会话已结束</h2>
       <p id="idleDesc">推流端已停止画面传输，您可以关闭窗口或等待下一次连接。</p>
+    </div>
+    <div class="status-overlay" id="statusOverlay" style="display:none">
+      <div class="status-card" id="statusCard">
+        <div class="status-head">
+          <div class="status-spinner" id="statusSpinner"></div>
+          <span class="status-icon" id="statusIcon" style="display:none">⚠️</span>
+          <div class="status-title" id="statusTitle">正在等待远端视频流...</div>
+        </div>
+        <div class="status-msg" id="statusMsg">已建立 QUIC 连接，正在等待首帧画面到达。</div>
+        <div class="status-hint" id="statusHint" style="display:none"></div>
+        <div class="status-actions">
+          <button class="btn btn-active" onclick="requestKeyframe(true)">🔄 重新请求画面</button>
+        </div>
+      </div>
     </div>
 
     <div class="policy-panel" id="policyPanel" onclick="event.stopPropagation()">
@@ -1330,6 +1432,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
   let decodedH = 0;
   let streamActive = true;
   let sentCloseBeacon = false;
+  let activeSinceMs = 0;
 
   const darkMediaQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function applyTheme(pref) {
@@ -1365,9 +1468,127 @@ const VIEWER_HTML: &str = r#"<!doctype html>
 
   const stageEl = document.getElementById('stage');
   const canvasEl = document.getElementById('screenCanvas');
-  const ctx = canvasEl.getContext('2d', { alpha: false, desynchronized: true });
   const imgEl = document.getElementById('screenImg');
   let nativePixelMode = false;
+  let stageW = stageEl.clientWidth || window.innerWidth;
+  let stageH = stageEl.clientHeight || (window.innerHeight - 48);
+  let lastLayoutKey = '';
+  let canvasShown = false;
+
+  // --- GPU WebGL2/WebGL1 renderer with automatic 2D Canvas fallback (zero layout reflow per frame) ---
+  function initWebGLRenderer(canvas) {
+    const opts = {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: 'high-performance'
+    };
+    const gl = canvas.getContext('webgl2', opts) || canvas.getContext('webgl', opts);
+    if (!gl) return null;
+
+    let program = null;
+    let tex = null;
+    let vbo = null;
+    let contextLost = false;
+
+    function compileShader(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    }
+
+    function setup() {
+      const vs = compileShader(
+        gl.VERTEX_SHADER,
+        'attribute vec2 a_pos; varying vec2 v_uv; void main(){ v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5); gl_Position = vec4(a_pos, 0.0, 1.0); }'
+      );
+      const fs = compileShader(
+        gl.FRAGMENT_SHADER,
+        'precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; void main(){ gl_FragColor = texture2D(u_tex, v_uv); }'
+      );
+      if (!vs || !fs) return false;
+      program = gl.createProgram();
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return false;
+
+      gl.useProgram(program);
+      vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(program, 'a_pos');
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+      tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      return true;
+    }
+
+    if (!setup()) return null;
+
+    canvas.addEventListener('webglcontextlost', e => {
+      e.preventDefault();
+      contextLost = true;
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      contextLost = !setup();
+      requestKeyframe(true);
+    });
+
+    return {
+      isWebGL: true,
+      draw(source, targetW, targetH) {
+        if (contextLost || gl.isContextLost()) return;
+        gl.viewport(0, 0, targetW, targetH);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+    };
+  }
+
+  let renderer = initWebGLRenderer(canvasEl);
+  let ctx2d = null;
+  if (!renderer) {
+    ctx2d = canvasEl.getContext('2d', { alpha: false, desynchronized: true });
+    renderer = {
+      isWebGL: false,
+      draw(source, fw, fh) {
+        if (!ctx2d) return;
+        ctx2d.imageSmoothingEnabled = false;
+        ctx2d.drawImage(source, 0, 0, fw, fh);
+      }
+    };
+  }
+
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        const cr = entry.contentRect;
+        if (cr.width > 0 && cr.height > 0) {
+          stageW = cr.width;
+          stageH = cr.height;
+          lastLayoutKey = '';
+        }
+      }
+    });
+    ro.observe(stageEl);
+  }
 
   // --- WebCodecs HEVC (5K Retina) + H.264 GPU Decoder with automatic browser fallback ---
   let decoder = null;
@@ -1377,6 +1598,18 @@ const VIEWER_HTML: &str = r#"<!doctype html>
   let decErrorCount = 0;
   let hevcSupported = true;
   let requestedH264Fallback = false;
+  let pendingVideoFrame = null;
+  let rafPending = false;
+  let lastKeyframeReqTs = 0;
+
+  function clearPendingVideoFrame() {
+    if (pendingVideoFrame) {
+      try { pendingVideoFrame.close(); } catch (_) {}
+      pendingVideoFrame = null;
+    }
+  }
+  window.addEventListener('pagehide', clearPendingVideoFrame);
+  window.addEventListener('beforeunload', clearPendingVideoFrame);
 
   if (typeof VideoDecoder === 'function') {
     VideoDecoder.isConfigSupported({
@@ -1404,36 +1637,62 @@ const VIEWER_HTML: &str = r#"<!doctype html>
     decodedW = fw;
     decodedH = fh;
     const dpr = window.devicePixelRatio || 1;
+    let cssW, cssH, targetW, targetH;
     if (nativePixelMode) {
-      if (canvasEl.width !== fw || canvasEl.height !== fh) {
-        canvasEl.width = fw;
-        canvasEl.height = fh;
-      }
-      canvasEl.style.width = (fw / dpr) + 'px';
-      canvasEl.style.height = (fh / dpr) + 'px';
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(source, 0, 0, fw, fh);
+      cssW = fw / dpr;
+      cssH = fh / dpr;
+      targetW = fw;
+      targetH = fh;
     } else {
-      const sw = stageEl.clientWidth || window.innerWidth;
-      const sh = stageEl.clientHeight || (window.innerHeight - 48);
+      const sw = stageW || window.innerWidth;
+      const sh = stageH || (window.innerHeight - 48);
       const fitScale = Math.min(sw / fw, sh / fh);
-      const cssW = Math.max(1, Math.floor(fw * fitScale));
-      const cssH = Math.max(1, Math.floor(fh * fitScale));
-      const targetW = Math.min(fw, Math.max(1, Math.round(cssW * dpr)));
-      const targetH = Math.min(fh, Math.max(1, Math.round(cssH * dpr)));
+      cssW = Math.max(1, Math.floor(fw * fitScale));
+      cssH = Math.max(1, Math.floor(fh * fitScale));
+      if (renderer.isWebGL) {
+        targetW = Math.min(fw, Math.max(1, Math.round(cssW * dpr)));
+        targetH = Math.min(fh, Math.max(1, Math.round(cssH * dpr)));
+      } else {
+        targetW = fw;
+        targetH = fh;
+      }
+    }
+
+    const layoutKey = fw + 'x' + fh + ':' + targetW + 'x' + targetH + ':' + cssW + 'x' + cssH + ':' + (nativePixelMode ? 1 : 0);
+    if (layoutKey !== lastLayoutKey) {
+      lastLayoutKey = layoutKey;
       if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
         canvasEl.width = targetW;
         canvasEl.height = targetH;
       }
       canvasEl.style.width = cssW + 'px';
       canvasEl.style.height = cssH + 'px';
-      ctx.imageSmoothingEnabled = (targetW !== fw || targetH !== fh);
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(source, 0, 0, targetW, targetH);
     }
-    if (streamActive) {
+
+    try {
+      renderer.draw(source, targetW, targetH);
+    } catch (_) {}
+
+    if (streamActive && !canvasShown) {
+      canvasShown = true;
       canvasEl.style.display = 'block';
       imgEl.style.display = 'none';
+      const ov = document.getElementById('statusOverlay');
+      if (ov) ov.style.display = 'none';
+    }
+  }
+
+  function flushPendingVideoFrame() {
+    rafPending = false;
+    const frame = pendingVideoFrame;
+    pendingVideoFrame = null;
+    if (!frame) return;
+    try {
+      const fw = frame.displayWidth || frame.codedWidth;
+      const fh = frame.displayHeight || frame.codedHeight;
+      drawFrameCrisp(frame, fw, fh);
+    } finally {
+      try { frame.close(); } catch (_) {}
     }
   }
 
@@ -1497,7 +1756,10 @@ const VIEWER_HTML: &str = r#"<!doctype html>
     return out;
   }
 
-  function requestKeyframe() {
+  function requestKeyframe(force) {
+    const now = performance.now();
+    if (!force && now - lastKeyframeReqTs < 1000) return;
+    lastKeyframeReqTs = now;
     fetch('/keyframe', { method: 'POST' }).catch(() => {});
   }
 
@@ -1505,16 +1767,19 @@ const VIEWER_HTML: &str = r#"<!doctype html>
     return new VideoDecoder({
       output: frame => {
         decErrorCount = 0;
-        const fw = frame.displayWidth || frame.codedWidth;
-        const fh = frame.displayHeight || frame.codedHeight;
-        drawFrameCrisp(frame, fw, fh);
-        frame.close();
+        clearPendingVideoFrame();
+        pendingVideoFrame = frame;
+        if (!rafPending) {
+          rafPending = true;
+          requestAnimationFrame(flushPendingVideoFrame);
+        }
       },
       error: err => {
         console.warn('QLink VideoDecoder error:', err);
         gotKey = false;
         decKey = '';
         decErrorCount += 1;
+        clearPendingVideoFrame();
         try { decoder?.close(); } catch (_) {}
         decoder = null;
         if (mode === 'hevc' && decErrorCount >= 1) {
@@ -1527,7 +1792,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
             body: JSON.stringify({ max_width: 1920 })
           }).catch(() => {});
         }
-        setTimeout(requestKeyframe, Math.min(2000, decErrorCount * 250));
+        setTimeout(() => requestKeyframe(true), Math.min(2000, decErrorCount * 250));
       }
     });
   }
@@ -1586,7 +1851,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
 
   function handleBinaryPacket(kind, w, h, tsMs, payload) {
     if (kind === 0) {
-      renderJpegOnCanvas(payload);
+      renderJpegOnCanvas(payload.slice());
       return;
     }
     if (typeof VideoDecoder !== 'function') return;
@@ -1619,9 +1884,9 @@ const VIEWER_HTML: &str = r#"<!doctype html>
         return;
       }
       if (!gotKey || decMode !== 'hevc' || !decoder || decoder.state !== 'configured') return;
-      if (decoder.decodeQueueSize > 48) {
+      if (decoder.decodeQueueSize > 12) {
         gotKey = false;
-        requestKeyframe();
+        requestKeyframe(false);
         return;
       }
       try {
@@ -1633,7 +1898,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
       } catch (e) {
         console.warn('QLink HEVC delta failed:', e);
         gotKey = false;
-        requestKeyframe();
+        requestKeyframe(false);
       }
       return;
     }
@@ -1642,7 +1907,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
     if (kind === 1) {
       const nals = splitAnnexBNals(payload);
       if (!configureH264Decoder(nals, w, h)) {
-        requestKeyframe();
+        requestKeyframe(false);
         return;
       }
       const avccData = nalsToAvcc(nals);
@@ -1657,12 +1922,12 @@ const VIEWER_HTML: &str = r#"<!doctype html>
       } catch (e) {
         console.warn('QLink key decode failed:', e);
         gotKey = false;
-        requestKeyframe();
+        requestKeyframe(false);
       }
     } else if (kind === 2 && gotKey && decMode === 'h264' && decoder && decoder.state === 'configured') {
-      if (decoder.decodeQueueSize > 48) {
+      if (decoder.decodeQueueSize > 12) {
         gotKey = false;
-        requestKeyframe();
+        requestKeyframe(false);
         return;
       }
       const avccData = nalsToAvcc(splitAnnexBNals(payload));
@@ -1676,7 +1941,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
       } catch (e) {
         console.warn('QLink delta decode failed:', e);
         gotKey = false;
-        requestKeyframe();
+        requestKeyframe(false);
       }
     }
   }
@@ -1687,6 +1952,7 @@ const VIEWER_HTML: &str = r#"<!doctype html>
       imgEl.style.display = 'block';
       return;
     }
+    let rxBuf = new Uint8Array(256 * 1024);
     while (true) {
       try {
         const resp = await fetch('/stream.bin', { cache: 'no-store' });
@@ -1695,35 +1961,53 @@ const VIEWER_HTML: &str = r#"<!doctype html>
           continue;
         }
         const reader = resp.body.getReader();
-        let buf = new Uint8Array(0);
+        let rxStart = 0;
+        let rxEnd = 0;
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
           if (!value || value.length === 0) continue;
-          const merged = new Uint8Array(buf.length + value.length);
-          merged.set(buf, 0);
-          merged.set(value, buf.length);
-          buf = merged;
 
-          let off = 0;
-          while (off + 18 <= buf.length) {
-            if (buf[off] !== 0x51 || buf[off + 1] !== 0x4c || buf[off + 2] !== 0x46 || buf[off + 3] !== 0x31) {
-              off += 1;
+          if (rxEnd + value.length > rxBuf.length) {
+            if (rxStart > 0) {
+              rxBuf.copyWithin(0, rxStart, rxEnd);
+              rxEnd -= rxStart;
+              rxStart = 0;
+            }
+            if (rxEnd + value.length > rxBuf.length) {
+              const nextCap = Math.max(rxBuf.length * 2, rxEnd + value.length);
+              const next = new Uint8Array(nextCap);
+              next.set(rxBuf.subarray(0, rxEnd), 0);
+              rxBuf = next;
+            }
+          }
+          rxBuf.set(value, rxEnd);
+          rxEnd += value.length;
+
+          while (rxStart + 18 <= rxEnd) {
+            if (rxBuf[rxStart] !== 0x51 || rxBuf[rxStart + 1] !== 0x4c || rxBuf[rxStart + 2] !== 0x46 || rxBuf[rxStart + 3] !== 0x31) {
+              rxStart += 1;
               continue;
             }
-            const dv = new DataView(buf.buffer, buf.byteOffset + off, 18);
+            const dv = new DataView(rxBuf.buffer, rxBuf.byteOffset + rxStart, 18);
             const kind = dv.getUint8(4);
             const w = dv.getUint16(6, false);
             const h = dv.getUint16(8, false);
             const tsMs = dv.getUint32(10, false);
             const len = dv.getUint32(14, false);
-            if (off + 18 + len > buf.length) break;
-            const payload = buf.slice(off + 18, off + 18 + len);
-            off += 18 + len;
+            if (rxStart + 18 + len > rxEnd) break;
+            const payload = rxBuf.subarray(rxStart + 18, rxStart + 18 + len);
+            rxStart += 18 + len;
             handleBinaryPacket(kind, w, h, tsMs, payload);
           }
-          if (off > 0) {
-            buf = buf.slice(off);
+
+          if (rxStart === rxEnd) {
+            rxStart = 0;
+            rxEnd = 0;
+          } else if (rxStart > 65536 || rxStart > (rxBuf.length >> 1)) {
+            rxBuf.copyWithin(0, rxStart, rxEnd);
+            rxEnd -= rxStart;
+            rxStart = 0;
           }
         }
       } catch (_) {}
@@ -1734,15 +2018,19 @@ const VIEWER_HTML: &str = r#"<!doctype html>
 
   function toggleZoomMode() {
     nativePixelMode = !nativePixelMode;
+    lastLayoutKey = '';
     stageEl.classList.toggle('native-scroll', nativePixelMode);
     const btn = document.getElementById('zoomBtn');
     btn.textContent = nativePixelMode ? '🔍 1:1 原像素' : '🔍 适应';
     btn.classList.toggle('btn-active', nativePixelMode);
-    requestKeyframe();
+    requestKeyframe(true);
   }
   window.addEventListener('resize', () => {
+    stageW = stageEl.clientWidth || window.innerWidth;
+    stageH = stageEl.clientHeight || (window.innerHeight - 48);
+    lastLayoutKey = '';
     clearTimeout(window._rszT);
-    window._rszT = setTimeout(requestKeyframe, 120);
+    window._rszT = setTimeout(() => requestKeyframe(false), 120);
   });
   function toggleFs() {
     if (!document.fullscreenElement) {
@@ -1968,7 +2256,13 @@ const VIEWER_HTML: &str = r#"<!doctype html>
           return '5K 极清';
         }
         const mQual = document.getElementById('mQual');
-        mQual.textContent = formatVideoQuality(w, st.policy_width);
+        if (st.error_message && !canvasShown && imgEl.style.display !== 'block') {
+          mQual.textContent = '采集受阻';
+          mQual.className = 'metric-v metric-bad';
+        } else {
+          mQual.textContent = formatVideoQuality(w, st.policy_width);
+          mQual.className = 'metric-v';
+        }
         const detail = (w > 0 ? (w + '×' + h) : '')
           + (st.quality > 0 ? (' · Q' + st.quality) : '')
           + (st.last_frame_kb > 0 ? (' · ' + st.last_frame_kb + 'KB') : '');
@@ -1991,10 +2285,62 @@ const VIEWER_HTML: &str = r#"<!doctype html>
 
         syncPolicySelection(st);
         idle.style.display = 'none';
+
+        if (!activeSinceMs) activeSinceMs = Date.now();
+        const statusOverlay = document.getElementById('statusOverlay');
+        const statusCard = document.getElementById('statusCard');
+        const statusSpinner = document.getElementById('statusSpinner');
+        const statusIcon = document.getElementById('statusIcon');
+        const statusTitle = document.getElementById('statusTitle');
+        const statusMsg = document.getElementById('statusMsg');
+        const statusHint = document.getElementById('statusHint');
+
+        if (canvasShown || imgEl.style.display === 'block') {
+          statusOverlay.style.display = 'none';
+        } else if (st.error_message) {
+          statusOverlay.style.display = 'flex';
+          statusCard.className = 'status-card is-error';
+          statusSpinner.style.display = 'none';
+          statusIcon.style.display = 'inline';
+          statusIcon.textContent = st.error_code === 'permission_denied' ? '🔒' : '⚠️';
+          statusTitle.textContent = st.error_code === 'permission_denied'
+            ? '被控端录屏权限被拒绝'
+            : '远端画面采集失败';
+          statusMsg.textContent = st.error_message;
+          if (st.error_hint) {
+            statusHint.style.display = 'block';
+            statusHint.textContent = st.error_hint;
+          } else {
+            statusHint.style.display = 'none';
+          }
+        } else if (Date.now() - activeSinceMs >= 6000) {
+          statusOverlay.style.display = 'flex';
+          statusCard.className = 'status-card is-warn';
+          statusSpinner.style.display = 'none';
+          statusIcon.style.display = 'inline';
+          statusIcon.textContent = '⏳';
+          statusTitle.textContent = '已连接，但尚未收到视频画面';
+          statusMsg.textContent = '控制链路已连通，但超过 6 秒未收到首帧视频数据。';
+          statusHint.style.display = 'block';
+          statusHint.textContent = '若被控端是 macOS，请确认其「系统设置 → 隐私与安全性 → 录屏与系统录音」已授权并重启被控端；或检查被控端是否处于锁屏/黑屏状态。';
+        } else {
+          statusOverlay.style.display = 'flex';
+          statusCard.className = 'status-card';
+          statusSpinner.style.display = 'inline-block';
+          statusIcon.style.display = 'none';
+          statusTitle.textContent = '正在等待远端视频流...';
+          statusMsg.textContent = (st.transport_label || 'QUIC') + ' · 正在请求关键帧...';
+          statusHint.style.display = 'none';
+        }
+
         if (st.display_mode === 'fullscreen_locked' && !document.fullscreenElement) {
           document.documentElement.requestFullscreen?.().catch(() => {});
         }
       } else {
+        activeSinceMs = 0;
+        document.getElementById('statusOverlay').style.display = 'none';
+        clearPendingVideoFrame();
+        canvasShown = false;
         canvasEl.style.display = 'none';
         imgEl.style.display = 'none';
         idle.style.display = 'block';
@@ -2089,5 +2435,39 @@ mod tests {
             .await
             .expect("closing control window must trigger automatic remote exit")
             .expect("closed channel unexpectedly dropped");
+    }
+
+    #[tokio::test]
+    async fn viewer_reports_capture_error_in_state_and_clears_on_frame() {
+        let viewer = LocalViewerServer::start(0, false).await.unwrap();
+        viewer.start_remote_control("rc-err".into(), "MacMini".into(), "QUIC-TLS".into());
+        viewer.set_stream_error(
+            "permission_denied",
+            "被控端 macOS 录屏权限被系统拒绝（TCC）",
+            "请在系统设置中重新勾选授权",
+        );
+
+        let port: u16 = viewer
+            .url()
+            .trim_start_matches("http://127.0.0.1:")
+            .trim_end_matches('/')
+            .parse()
+            .unwrap();
+        let st_err = http_req(
+            port,
+            "GET /state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(st_err.contains(r#""error_code":"permission_denied""#));
+        assert!(st_err.contains("TCC"));
+
+        viewer.push_jpeg_frame(Bytes::from_static(b"\xff\xd8\xff"), None, Some((1280, 720)));
+        let st_ok = http_req(
+            port,
+            "GET /state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(st_ok.contains(r#""error_code":"""#));
+        assert!(st_ok.contains(r#""error_message":"""#));
     }
 }

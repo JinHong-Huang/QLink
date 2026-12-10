@@ -1078,4 +1078,58 @@ void main() {
       expect(encControlCalls, 1);
     },
   );
+
+  testWidgets(
+    'HomePage displays active TCC capture permission guidance and triggers open settings callback',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      var openScreenCalls = 0;
+      var recheckCalls = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: buildQlinkTheme(Brightness.light),
+          home: Scaffold(
+            body: HomePage(
+              hostConfig: HostConfig(),
+              hostInfo: LocalAgentInfo(
+                deviceId: '111-222-333',
+                hostname: 'macmini',
+                osType: 'macos',
+              ),
+              hostRunning: true,
+              hostCaptureAlert: '被控端 macOS 录屏权限被系统拒绝（TCC）',
+              hostCaptureHint: '请先删除旧的 qlink_ui 条目再重新勾选',
+              macScreenRecordingMissing: true,
+              onOpenScreenRecordingSettings: () => openScreenCalls++,
+              onRecheckPermissions: () => recheckCalls++,
+              onIssueQuickCode: (_) async => null,
+              onRevokeQuickCodes: () {},
+              onResetHostCert: () {},
+              onToggleHostRunning: () {},
+              onStartHostFreePort: () {},
+              onHostPortChanged: (_) {},
+              onHostConfigChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('被控端 macOS 录屏权限被系统拒绝（TCC）'), findsOneWidget);
+      expect(find.text('请先删除旧的 qlink_ui 条目再重新勾选'), findsOneWidget);
+      await tester.tap(find.text('前往开启录屏权限'));
+      await tester.pump();
+      expect(openScreenCalls, 1);
+
+      await tester.tap(find.text('重新检测'));
+      await tester.pump();
+      expect(recheckCalls, 1);
+    },
+  );
 }

@@ -37,6 +37,10 @@ pub fn build_transport_config() -> Arc<TransportConfig> {
     cfg.receive_window(VarInt::from_u32(32 * 1024 * 1024));
     cfg.send_window(32 * 1024 * 1024);
 
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(128 * 1024);
+    cfg.congestion_controller_factory(Arc::new(bbr));
+
     Arc::new(cfg)
 }
 

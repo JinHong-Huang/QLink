@@ -77,6 +77,7 @@ pub enum InputEvent {
     MouseWheel { dx: i16, dy: i16 },
     Key { scancode: u32, pressed: bool },
     Text { text: String },
+    ReleaseAllKeys,
 }
 
 /// Compact 10-byte wire encoding for high-frequency mouse moves over RFC 9221 Datagrams.
@@ -181,6 +182,7 @@ pub async fn handle_input_channel(
             on_event(ev);
         }
     }
+    on_event(InputEvent::ReleaseAllKeys);
     let _ = send.finish();
     Ok(())
 }

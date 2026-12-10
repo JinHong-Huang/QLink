@@ -9,9 +9,10 @@
 
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
-use std::sync::Once;
+use std::sync::{LazyLock, Once};
 
 use anyhow::{Context, Result, anyhow, bail};
+use parking_lot::Mutex;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HMODULE};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
@@ -442,6 +443,8 @@ pub fn write_clipboard_win(text: &str) -> Result<()> {
 }
 
 /// Native Win32 `SendInput` remote mouse & keyboard injection.
+static PRESSED_VKS_WIN: LazyLock<Mutex<Vec<u16>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
 pub fn inject_input_win(ev: &InputEvent, frame_w: u32, frame_h: u32) {
     ensure_dpi_aware();
     unsafe {
@@ -541,11 +544,22 @@ pub fn inject_input_win(ev: &InputEvent, frame_w: u32, frame_h: u32) {
                 if scancode == 0 || scancode > 254 {
                     return;
                 }
+                let vk = scancode as u16;
+                {
+                    let mut held = PRESSED_VKS_WIN.lock();
+                    if pressed {
+                        if !held.contains(&vk) {
+                            held.push(vk);
+                        }
+                    } else {
+                        held.retain(|&k| k != vk);
+                    }
+                }
                 inputs.push(INPUT {
                     r#type: INPUT_KEYBOARD,
                     Anonymous: INPUT_0 {
                         ki: KEYBDINPUT {
-                            wVk: VIRTUAL_KEY(scancode as u16),
+                            wVk: VIRTUAL_KEY(vk),
                             dwFlags: if pressed {
                                 Default::default()
                             } else {
@@ -574,6 +588,21 @@ pub fn inject_input_win(ev: &InputEvent, frame_w: u32, frame_h: u32) {
                             ki: KEYBDINPUT {
                                 wScan: unit,
                                 dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                ..Default::default()
+                            },
+                        },
+                    });
+                }
+            }
+            InputEvent::ReleaseAllKeys => {
+                let held: Vec<u16> = PRESSED_VKS_WIN.lock().drain(..).collect();
+                for vk in held {
+                    inputs.push(INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(vk),
+                                dwFlags: KEYEVENTF_KEYUP,
                                 ..Default::default()
                             },
                         },

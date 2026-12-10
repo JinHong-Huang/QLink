@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 use std::fmt::{self, Debug};
-use std::future::Future;
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
@@ -250,7 +249,6 @@ impl Debug for DemuxAsyncUdpSocket {
 
 struct DemuxPoller {
     socket: Arc<UdpSocket>,
-    fut: Option<Pin<Box<dyn Future<Output = io::Result<()>> + Send + Sync>>>,
 }
 
 impl Debug for DemuxPoller {
@@ -260,16 +258,17 @@ impl Debug for DemuxPoller {
 }
 
 impl UdpPoller for DemuxPoller {
-    fn poll_writable(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.fut.is_none() {
-            let sock = self.socket.clone();
-            self.fut = Some(Box::pin(async move { sock.writable().await }));
-        }
-        let res = self.fut.as_mut().unwrap().as_mut().poll(cx);
-        if res.is_ready() {
-            self.fut = None;
-        }
-        res
+    fn poll_writable(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.socket.poll_send_ready(cx)
+    }
+}
+
+fn send_udp_nonblocking(socket: &UdpSocket, data: &[u8], dest: SocketAddr) -> io::Result<()> {
+    match socket.try_send_to(data, dest) {
+        Ok(_) => Ok(()),
+        #[cfg(unix)]
+        Err(ref e) if e.raw_os_error() == Some(libc::ENOBUFS) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -277,7 +276,6 @@ impl AsyncUdpSocket for DemuxAsyncUdpSocket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
         Box::pin(DemuxPoller {
             socket: self.socket.clone(),
-            fut: None,
         })
     }
 
@@ -296,18 +294,14 @@ impl AsyncUdpSocket for DemuxAsyncUdpSocket {
                 framed.push(p);
             }
             framed.extend_from_slice(transmit.contents);
-            self.socket.try_send_to(&framed, relay_addr).map(|_| ())
+            send_udp_nonblocking(&self.socket, &framed, relay_addr)
         } else if let Some(p) = self.prefix {
             let mut framed = Vec::with_capacity(1 + transmit.contents.len());
             framed.push(p);
             framed.extend_from_slice(transmit.contents);
-            self.socket
-                .try_send_to(&framed, transmit.destination)
-                .map(|_| ())
+            send_udp_nonblocking(&self.socket, &framed, transmit.destination)
         } else {
-            self.socket
-                .try_send_to(transmit.contents, transmit.destination)
-                .map(|_| ())
+            send_udp_nonblocking(&self.socket, transmit.contents, transmit.destination)
         }
     }
 

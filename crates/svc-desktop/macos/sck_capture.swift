@@ -16,13 +16,6 @@ enum VideoCodecMode: String {
     case jpeg
 }
 
-/// Map UI quality (40..100) to Apple VideoToolbox perceptual quality (0.45..0.94).
-private func vtQualityFor(_ qInt: Int) -> Float {
-    let clamped = Double(max(40, min(100, qInt)))
-    let norm = (clamped - 40.0) / 60.0
-    return Float(0.45 + 0.49 * pow(norm, 0.90))
-}
-
 /// Zero-copy Apple Silicon / Intel hardware HEVC (H.265) & H.264 encoder powered by VideoToolbox.
 /// Consumes `ScreenCaptureKit` Full-Range NV12 `CVPixelBuffer` directly and outputs Annex-B NALUs (zero B-frames!).
 /// - HEVC (default): supports native zero-scale 5K/6K Retina (`5120x2880`+) with razor-sharp text & 35% better compression.
@@ -39,6 +32,8 @@ final class HardwareVideoEncoder {
     private var lastPtsUs: Int64 = 0
     private let startUptimeNs: UInt64 = DispatchTime.now().uptimeNanoseconds
     private var lastPixelBuffer: CVPixelBuffer?
+    private let inFlightLock = NSLock()
+    private var inFlightCount: Int = 0
     private let encodeQueue = DispatchQueue(label: "qlink.vt.encode", qos: .userInteractive)
     private let onFrame: (UInt32, UInt32, UInt8, Data) -> Void
 
@@ -50,13 +45,14 @@ final class HardwareVideoEncoder {
         onFrame: @escaping (UInt32, UInt32, UInt8, Data) -> Void
     ) {
         self.codecMode = (codecMode == .h264) ? .h264 : .hevc
-        self.targetFps = max(1, min(240, fps))
+        self.targetFps = max(1, min(120, fps))
         self.qualityInt = max(40, min(100, qualityInt))
         self.bitrateKbps = max(250, min(50_000, bitrateKbps))
         self.onFrame = onFrame
     }
 
     deinit {
+        lastPixelBuffer = nil
         if let s = session {
             VTCompressionSessionInvalidate(s)
         }
@@ -65,13 +61,35 @@ final class HardwareVideoEncoder {
     func updateParams(fps: Int, qualityInt: Int, bitrateKbps: Int) {
         encodeQueue.async { [weak self] in
             guard let self else { return }
-            self.targetFps = max(1, min(240, fps))
+            self.targetFps = max(1, min(120, fps))
             self.qualityInt = max(40, min(100, qualityInt))
             self.bitrateKbps = max(250, min(50_000, bitrateKbps))
             if let s = self.session {
                 self.applyDynamicProperties(s)
             }
         }
+    }
+
+    private func incrementInFlight(maxAllowed: Int) -> Bool {
+        inFlightLock.lock()
+        defer { inFlightLock.unlock() }
+        if inFlightCount >= maxAllowed {
+            return false
+        }
+        inFlightCount += 1
+        return true
+    }
+
+    private func forceIncrementInFlight() {
+        inFlightLock.lock()
+        inFlightCount += 1
+        inFlightLock.unlock()
+    }
+
+    private func decrementInFlight() {
+        inFlightLock.lock()
+        inFlightCount = max(0, inFlightCount - 1)
+        inFlightLock.unlock()
     }
 
     func setCodecMode(_ mode: VideoCodecMode) {
@@ -86,6 +104,7 @@ final class HardwareVideoEncoder {
                 }
                 self.forceNextKey = true
                 if let pb = self.lastPixelBuffer {
+                    self.forceIncrementInFlight()
                     self.encodeOnQueue(pixelBuffer: pb)
                 }
             }
@@ -98,13 +117,18 @@ final class HardwareVideoEncoder {
             self.forceNextKey = true
             // Even on a completely static screen, immediately emit a fresh IDR keyframe!
             if let pb = self.lastPixelBuffer {
+                self.forceIncrementInFlight()
                 self.encodeOnQueue(pixelBuffer: pb)
             }
         }
     }
 
     func encode(pixelBuffer: CVPixelBuffer) {
-        encodeQueue.sync {
+        guard incrementInFlight(maxAllowed: 2) else {
+            return
+        }
+        encodeQueue.async { [weak self] in
+            guard let self else { return }
             self.encodeOnQueue(pixelBuffer: pixelBuffer)
         }
     }
@@ -112,13 +136,19 @@ final class HardwareVideoEncoder {
     private func encodeOnQueue(pixelBuffer: CVPixelBuffer) {
         let w = Int32(CVPixelBufferGetWidth(pixelBuffer))
         let h = Int32(CVPixelBufferGetHeight(pixelBuffer))
-        guard w >= 16 && h >= 16 else { return }
+        guard w >= 16 && h >= 16 else {
+            decrementInFlight()
+            return
+        }
 
         self.lastPixelBuffer = pixelBuffer
         if session == nil || w != curWidth || h != curHeight {
             rebuildSessionLocked(width: w, height: h)
         }
-        guard let s = session else { return }
+        guard let s = session else {
+            decrementInFlight()
+            return
+        }
 
         let isForcedKey = self.forceNextKey
         self.forceNextKey = false
@@ -137,14 +167,15 @@ final class HardwareVideoEncoder {
         let uH = UInt32(h)
         let isHevc = (self.codecMode == .hevc)
 
-        VTCompressionSessionEncodeFrame(
+        let encodeStatus = VTCompressionSessionEncodeFrame(
             s,
             imageBuffer: pixelBuffer,
             presentationTimeStamp: pts,
             duration: CMTime.invalid,
             frameProperties: props,
             infoFlagsOut: nil
-        ) { status, _, sampleBuffer in
+        ) { [weak self] status, _, sampleBuffer in
+            defer { self?.decrementInFlight() }
             guard status == noErr, let sb = sampleBuffer else { return }
 
             var isKey = true
@@ -256,6 +287,9 @@ final class HardwareVideoEncoder {
                 callback(uW, uH, kindByte, annexB)
             }
         }
+        if encodeStatus != noErr {
+            decrementInFlight()
+        }
     }
 
     private func rebuildSessionLocked(width: Int32, height: Int32) {
@@ -294,6 +328,7 @@ final class HardwareVideoEncoder {
         }
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 1))
         VTSessionSetProperty(
             s,
             key: kVTCompressionPropertyKey_ProfileLevel,
@@ -316,20 +351,17 @@ final class HardwareVideoEncoder {
     }
 
     private func applyDynamicProperties(_ s: VTCompressionSession) {
-        let vtQ = vtQualityFor(qualityInt)
         let bps = bitrateKbps * 1000
-        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_Quality, value: NSNumber(value: vtQ))
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bps))
-        // Only clamp burst DataRateLimits on bandwidth-saving tiers (< 88).
-        // High-clarity / Original tiers (>= 88) run unconstrained perceptual Quality so 4K/5K text stays razor-sharp!
-        if qualityInt < 88 {
-            let maxBytesPer2Sec = max(128_000, Int(Double(bps / 8) * 4.5))
-            VTSessionSetProperty(
-                s,
-                key: kVTCompressionPropertyKey_DataRateLimits,
-                value: [NSNumber(value: maxBytesPer2Sec), NSNumber(value: 2)] as CFArray
-            )
-        }
+        // Always enforce a 1-second DataRateLimits ceiling so 2K/4K keyframes and rapid motion
+        // cannot burst 50-120 Mbps and overflow Linux's default UDP receive buffer.
+        let burstMult = (qualityInt >= 88) ? 2.0 : 1.5
+        let maxBytesPerSec = max(128_000, Int(Double(bps) / 8.0 * burstMult))
+        VTSessionSetProperty(
+            s,
+            key: kVTCompressionPropertyKey_DataRateLimits,
+            value: [NSNumber(value: maxBytesPerSec), NSNumber(value: 1)] as CFArray
+        )
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: targetFps))
         VTSessionSetProperty(
             s,
@@ -458,9 +490,26 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        fputs("ScreenCaptureKit stopped: \(error.localizedDescription)\n", stderr)
+        let desc = error.localizedDescription
+        let nsErr = error as NSError
+        if isPermissionError(desc: desc, code: nsErr.code) {
+            fputs("QLINK_CAPTURE_ERROR:permission_denied:\(desc)\n", stderr)
+        } else {
+            fputs("QLINK_CAPTURE_ERROR:capture_failed:\(desc)\n", stderr)
+        }
+        fputs("ScreenCaptureKit stopped: \(desc)\n", stderr)
         exit(2)
     }
+}
+
+private func isPermissionError(desc: String, code: Int) -> Bool {
+    if code == -3801 || code == -3802 || code == -3817 {
+        return true
+    }
+    return desc.localizedCaseInsensitiveContains("tcc")
+        || desc.contains("拒绝")
+        || desc.localizedCaseInsensitiveContains("declined")
+        || desc.localizedCaseInsensitiveContains("permission")
 }
 
 func makeConfig(srcW: Int, srcH: Int, maxWidth: Int, fps: Int, codecMode: VideoCodecMode) -> SCStreamConfiguration {
@@ -503,7 +552,7 @@ func makeConfig(srcW: Int, srcH: Int, maxWidth: Int, fps: Int, codecMode: VideoC
         : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
     cfg.colorSpaceName = CGColorSpace.sRGB
     cfg.showsCursor = true
-    cfg.queueDepth = 4
+    cfg.queueDepth = 8
     cfg.scalesToFit = true
     return cfg
 }
@@ -556,22 +605,26 @@ func runCapture() async {
 
         if kind == "window" {
             guard let win = content.windows.first(where: { UInt64($0.windowID) == targetId }) else {
+                fputs("QLINK_CAPTURE_ERROR:no_display:Window \(targetId) not found\n", stderr)
                 fputs("Window \(targetId) not found\n", stderr)
                 exit(3)
             }
             filter = SCContentFilter(desktopIndependentWindow: win)
-            let scale = Int(NSScreen.main?.backingScaleFactor ?? 2.0)
+            let scale = await MainActor.run {
+                Int(NSScreen.main?.backingScaleFactor ?? 2.0)
+            }
             srcW = max(16, Int(win.frame.width) * scale)
             srcH = max(16, Int(win.frame.height) * scale)
         } else {
             let idx = Int(targetId)
             guard !content.displays.isEmpty else {
+                fputs("QLINK_CAPTURE_ERROR:no_display:No displays available\n", stderr)
                 fputs("No displays available\n", stderr)
                 exit(3)
             }
             let display = idx < content.displays.count ? content.displays[idx] : content.displays[0]
             filter = SCContentFilter(display: display, excludingWindows: [])
-            let scale: Int = {
+            let scale: Int = await MainActor.run {
                 if let scr = NSScreen.screens.first(where: {
                     let num = $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
                     return num == display.displayID
@@ -579,7 +632,7 @@ func runCapture() async {
                     return max(1, Int(scr.backingScaleFactor.rounded()))
                 }
                 return 2
-            }()
+            }
             srcW = display.width * scale
             srcH = display.height * scale
         }
@@ -596,11 +649,12 @@ func runCapture() async {
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: queue)
         try await stream.startCapture()
 
-        // Listen on stdin for live zero-flicker tuning, PLI keyframes & dynamic codec switching:
+        // Listen on stdin on a dedicated thread for live zero-flicker tuning, PLI keyframes & codec switches:
         // - `SET <maxWidth> <fps> <quality> [bitrateKbps]`
         // - `CODEC <hevc|h264>`
         // - `KEYFRAME`
-        DispatchQueue.global(qos: .utility).async {
+        let cmdQueue = DispatchQueue(label: "qlink.sck.cmd")
+        Thread.detachNewThread {
             while let line = readLine() {
                 let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed == "KEYFRAME" {
@@ -612,11 +666,13 @@ func runCapture() async {
                     let nextMode = VideoCodecMode(rawValue: String(parts[1]).lowercased()),
                     nextMode != .jpeg
                 {
-                    curCodecMode = nextMode
-                    output.setCodecMode(nextMode)
-                    let newCfg = makeConfig(srcW: srcW, srcH: srcH, maxWidth: curMaxWidth, fps: curFps, codecMode: curCodecMode)
-                    Task {
-                        try? await stream.updateConfiguration(newCfg)
+                    cmdQueue.async {
+                        curCodecMode = nextMode
+                        output.setCodecMode(nextMode)
+                        let newCfg = makeConfig(srcW: srcW, srcH: srcH, maxWidth: curMaxWidth, fps: curFps, codecMode: curCodecMode)
+                        Task {
+                            try? await stream.updateConfiguration(newCfg)
+                        }
                     }
                     continue
                 }
@@ -626,37 +682,51 @@ func runCapture() async {
                     let nq = Int(parts[3])
                 {
                     let qClamped = max(30, min(100, nq))
-                    curMaxWidth = mw
-                    curFps = nf
-                    curQualityInt = qClamped
                     let br = parts.count >= 5
                         ? (Int(parts[4]) ?? defaultBitrateKbps(maxWidth: mw, fps: nf, quality: qClamped))
                         : defaultBitrateKbps(maxWidth: mw, fps: nf, quality: qClamped)
-                    output.updateTuning(
-                        fps: nf,
-                        qualityInt: qClamped,
-                        bitrateKbps: br
-                    )
-                    let newCfg = makeConfig(srcW: srcW, srcH: srcH, maxWidth: mw, fps: nf, codecMode: curCodecMode)
-                    Task {
-                        try? await stream.updateConfiguration(newCfg)
+                    cmdQueue.async {
+                        curMaxWidth = mw
+                        curFps = nf
+                        curQualityInt = qClamped
+                        output.updateTuning(
+                            fps: nf,
+                            qualityInt: qClamped,
+                            bitrateKbps: br
+                        )
+                        let newCfg = makeConfig(srcW: srcW, srcH: srcH, maxWidth: mw, fps: nf, codecMode: curCodecMode)
+                        Task {
+                            try? await stream.updateConfiguration(newCfg)
+                        }
                     }
                 }
             }
+            // Parent closed stdin -> exit cleanly to prevent orphan capture helpers.
+            exit(0)
         }
 
         while true {
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
     } catch {
-        fputs("ScreenCaptureKit init failed: \(error.localizedDescription)\n", stderr)
+        let desc = error.localizedDescription
+        let nsErr = error as NSError
+        if isPermissionError(desc: desc, code: nsErr.code) {
+            fputs("QLINK_CAPTURE_ERROR:permission_denied:\(desc)\n", stderr)
+        } else {
+            fputs("QLINK_CAPTURE_ERROR:capture_failed:\(desc)\n", stderr)
+        }
+        fputs("ScreenCaptureKit init failed: \(desc)\n", stderr)
         exit(1)
     }
 }
 
-let semaphore = DispatchSemaphore(value: 0)
 Task {
     await runCapture()
-    semaphore.signal()
+    exit(0)
 }
-semaphore.wait()
+let keepAlive = Timer(timeInterval: 3600, repeats: true) { _ in }
+RunLoop.main.add(keepAlive, forMode: .default)
+while true {
+    RunLoop.main.run(mode: .default, before: .distantFuture)
+}

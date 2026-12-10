@@ -99,6 +99,11 @@ pub fn read_os_clipboard() -> Result<String> {
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        bail!("clipboard read is unsupported on this OS")
+    }
 }
 
 /// Write UTF-8 text into the OS clipboard.
@@ -166,6 +171,12 @@ pub fn write_os_clipboard(text: &str) -> Result<()> {
             bail!("Set-Clipboard exited with {status}");
         }
         Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = text;
+        bail!("clipboard write is unsupported on this OS")
     }
 }
 

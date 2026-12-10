@@ -403,6 +403,16 @@ pub enum ControlMsg {
     RequestKeyframe {
         session_id: String,
     },
+    /// Non-fatal / recoverable host capture status or error (e.g. macOS Screen Recording TCC denied).
+    /// Keeps the session alive so the controller shows the exact reason & recovers once granted.
+    RemoteDesktopStatus {
+        session_id: String,
+        /// `"ok"`, `"permission_denied"`, `"no_display"`, or `"capture_failed"`.
+        code: String,
+        message: String,
+        #[serde(default)]
+        hint: String,
+    },
     Error { message: String },
 }
 

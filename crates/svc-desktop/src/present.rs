@@ -31,7 +31,7 @@ use qlink_proto::{DEFAULT_MCAST_GROUP, DEFAULT_MCAST_PORT};
 use quinn::SendStream;
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "macos")]
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::capture::{CaptureSourceSpec, capture_sources_jpeg};
@@ -1212,6 +1212,9 @@ pub async fn run_remote_desktop_host(
     .await;
 
     let mut used_native_stream = false;
+    let mut native_err: Option<String> = None;
+    let mut last_reported_err: Option<(String, Instant)> = None;
+    let mut had_active_error = false;
     let mut stats_tick = tokio::time::interval(Duration::from_millis(500));
     stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -1315,6 +1318,11 @@ pub async fn run_remote_desktop_host(
                     let Some((w, h, kind, payload)) = maybe_frame else {
                         break;
                     };
+                    if !used_native_stream && had_active_error {
+                        had_active_error = false;
+                        last_reported_err = None;
+                        let _ = send_host_capture_status(&control_send, &session_id, "ok", "", "").await;
+                    }
                     used_native_stream = true;
                     frame_id += 1;
                     fps_win_frames += 1;
@@ -1371,6 +1379,16 @@ pub async fn run_remote_desktop_host(
             }
         }
         gop_sender.finish();
+        if !used_native_stream {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            native_err = native.last_error();
+            if let Some(ref err_raw) = native_err {
+                let (code, msg, hint) = classify_capture_error(err_raw);
+                had_active_error = true;
+                last_reported_err = Some((code.to_string(), Instant::now()));
+                let _ = send_host_capture_status(&control_send, &session_id, code, &msg, &hint).await;
+            }
+        }
         native.stop();
     }
 
@@ -1415,32 +1433,74 @@ pub async fn run_remote_desktop_host(
             let srcs = sources_vec.clone();
             let seq = u64::from(frame_id) + 1;
 
-            if let Ok(Ok((w, h, jpeg))) = tokio::task::spawn_blocking(move || {
+            let cap_res = tokio::task::spawn_blocking(move || {
                 capture_sources_jpeg(&srcs, cur_w, cur_q, seq, "RemoteHost")
             })
-            .await
-            {
-                let h_dig = blake3::hash(&jpeg);
-                if last_hash != Some(h_dig) || last_send.elapsed() >= Duration::from_secs(2) {
-                    last_hash = Some(h_dig);
-                    last_send = Instant::now();
-                    frame_id += 1;
-                    fps_win_frames += 1;
-                    last_w = w;
-                    last_h = h;
-                    set_active_desktop_dims(w, h);
-                    last_kb = (jpeg.len() / 1024) as u32;
-                    traffic.record(jpeg.len() as u64);
+            .await;
 
-                    let t_send = Instant::now();
-                    if send_single_frame(&session, frame_id, STREAM_DESKTOP, "host", &jpeg, 6)
-                        .await
-                        .is_err()
-                    {
-                        break;
+            let mut capture_failed_err: Option<String> = None;
+            match cap_res {
+                Ok(Ok((w, h, jpeg))) => {
+                    if had_active_error {
+                        had_active_error = false;
+                        last_reported_err = None;
+                        let _ = send_host_capture_status(&control_send, &session_id, "ok", "", "")
+                            .await;
                     }
-                    let rtt_ms = session.rtt().as_millis() as u64;
-                    let _ = abr.observe(t_send.elapsed(), rtt_ms);
+                    let h_dig = blake3::hash(&jpeg);
+                    if last_hash != Some(h_dig) || last_send.elapsed() >= Duration::from_secs(2) {
+                        last_hash = Some(h_dig);
+                        last_send = Instant::now();
+                        frame_id += 1;
+                        fps_win_frames += 1;
+                        last_w = w;
+                        last_h = h;
+                        set_active_desktop_dims(w, h);
+                        last_kb = (jpeg.len() / 1024) as u32;
+                        traffic.record(jpeg.len() as u64);
+
+                        let t_send = Instant::now();
+                        if send_single_frame(&session, frame_id, STREAM_DESKTOP, "host", &jpeg, 6)
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        let rtt_ms = session.rtt().as_millis() as u64;
+                        let _ = abr.observe(t_send.elapsed(), rtt_ms);
+                    }
+                }
+                Ok(Err(e)) => {
+                    capture_failed_err = Some(e.to_string());
+                }
+                Err(e) => {
+                    capture_failed_err = Some(e.to_string());
+                }
+            }
+
+            if let Some(ref fb_err) = capture_failed_err {
+                let combined_raw = match native_err.as_deref() {
+                    Some(ne) if !ne.is_empty() => format!("{ne}; {fb_err}"),
+                    _ => fb_err.clone(),
+                };
+                let (code, msg, hint) = classify_capture_error(&combined_raw);
+                let should_report = match &last_reported_err {
+                    None => true,
+                    Some((prev_code, at)) => {
+                        prev_code != code || at.elapsed() >= Duration::from_secs(5)
+                    }
+                };
+                if should_report {
+                    had_active_error = true;
+                    last_reported_err = Some((code.to_string(), Instant::now()));
+                    let _ = send_host_capture_status(
+                        &control_send,
+                        &session_id,
+                        code,
+                        &msg,
+                        &hint,
+                    )
+                    .await;
                 }
             }
 
@@ -1474,10 +1534,14 @@ pub async fn run_remote_desktop_host(
                 }
             }
 
-            let sleep_dur = interval.saturating_sub(tick_start.elapsed());
-            if !sleep_dur.is_zero() {
+            let wait_dur = if capture_failed_err.is_some() {
+                Duration::from_millis(2000)
+            } else {
+                interval.saturating_sub(tick_start.elapsed())
+            };
+            if !wait_dur.is_zero() {
                 tokio::select! {
-                    _ = tokio::time::sleep(sleep_dur) => {}
+                    _ = tokio::time::sleep(wait_dur) => {}
                     _ = stop_rx.changed() => {}
                     Some(upd) = policy_rx.recv() => {
                         let (_, _, _, reason) = abr.apply_policy(&upd);
@@ -1597,6 +1661,90 @@ async fn send_host_telemetry(
     write_len_prefixed(&mut guard, &raw).await
 }
 
+/// Classify a host-side screen capture error into structured `(code, message, hint)`.
+pub fn classify_capture_error(raw: &str) -> (&'static str, String, String) {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("permission_denied")
+        || lower.contains("tcc")
+        || lower.contains("userdeclined")
+        || lower.contains("-3801")
+        || lower.contains("-3802")
+        || lower.contains("-3817")
+        || lower.contains("screen recording")
+        || lower.contains("could not create image from display")
+        || raw.contains("拒绝")
+    {
+        return (
+            "permission_denied",
+            "被控端 macOS 录屏权限被系统拒绝（TCC）".to_string(),
+            "请在被控端打开「系统设置 → 隐私与安全性 → 录屏与系统录音」，删除旧条目后重新勾选授权并重启被控端（开发重编后二进制签名变化，需重新授权）。".to_string(),
+        );
+    }
+    if lower.contains("no_display")
+        || lower.contains("no displays")
+        || lower.contains("not found")
+        || raw.contains("找不到")
+    {
+        return (
+            "no_display",
+            "被控端未检测到可用显示器或目标窗口".to_string(),
+            "请确认被控端已连接显示器且未处于锁屏休眠状态后重试。".to_string(),
+        );
+    }
+    if lower.contains("grim")
+        || lower.contains("x11")
+        || lower.contains("wayland")
+        || lower.contains("display")
+    {
+        return (
+            "capture_failed",
+            "被控端屏幕采集失败（Linux 缺少可用截屏后端或图形会话异常）".to_string(),
+            "请确认 X11 环境变量 DISPLAY 正常，或 Wayland 下已安装 grim 后重试。".to_string(),
+        );
+    }
+    let cleaned = raw
+        .trim()
+        .strip_prefix("QLINK_CAPTURE_ERROR:")
+        .unwrap_or(raw.trim());
+    let summary: String = cleaned.chars().take(160).collect();
+    (
+        "capture_failed",
+        format!("被控端屏幕采集失败：{summary}"),
+        "请检查被控端屏幕录制权限、显示器状态或重启被控端服务后重试。".to_string(),
+    )
+}
+
+async fn send_host_capture_status(
+    control_send: &Arc<Mutex<SendStream>>,
+    session_id: &str,
+    code: &str,
+    message: &str,
+    hint: &str,
+) -> Result<()> {
+    if code == "ok" || message.is_empty() {
+        println!("[采集恢复] {session_id}");
+    } else {
+        println!(
+            "[采集告警] {}",
+            serde_json::json!({
+                "session_id": session_id,
+                "code": code,
+                "message": message,
+                "hint": hint,
+            })
+        );
+    }
+    let msg = ControlMsg::RemoteDesktopStatus {
+        session_id: session_id.to_string(),
+        code: code.to_string(),
+        message: message.to_string(),
+        hint: hint.to_string(),
+    };
+    let raw = serde_json::to_vec(&msg)?;
+    let mut guard = control_send.lock().await;
+    write_len_prefixed(&mut guard, &raw).await
+}
+
 async fn send_single_frame(
     session: &QlinkSession,
     frame_id: u32,
@@ -1671,12 +1819,17 @@ enum NativeCaptureCmd {
 struct NativeCaptureStream {
     cmd_tx: mpsc::UnboundedSender<NativeCaptureCmd>,
     frame_rx: mpsc::Receiver<(u32, u32, EncodedFrameKind, Bytes)>,
+    last_error: Arc<parking_lot::Mutex<Option<String>>>,
     label: &'static str,
 }
 
 impl NativeCaptureStream {
     fn send_cmd(&self, cmd: NativeCaptureCmd) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    fn last_error(&self) -> Option<String> {
+        self.last_error.lock().clone()
     }
 
     fn stop(self) {
@@ -1705,7 +1858,7 @@ fn spawn_native_capture(
             CaptureSourceSpec::Synthetic => return None,
         };
         let codec_arg = if prefer_interframe { "hevc" } else { "jpeg" };
-        let (mut child, mut stdin, frame_rx) = spawn_sck_capture(
+        let (mut child, mut stdin, frame_rx, last_error) = spawn_sck_capture(
             kind_arg,
             &id_arg,
             init_w,
@@ -1751,6 +1904,7 @@ fn spawn_native_capture(
         return Some(NativeCaptureStream {
             cmd_tx,
             frame_rx,
+            last_error,
             label: if prefer_interframe {
                 "macOS ScreenCaptureKit + VideoToolbox HEVC/H.264"
             } else {
@@ -1815,6 +1969,7 @@ fn spawn_win_linux_h264_worker(
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<NativeCaptureCmd>();
     let (frame_tx, frame_rx) = mpsc::channel::<(u32, u32, EncodedFrameKind, Bytes)>(8);
+    let last_error = Arc::new(parking_lot::Mutex::new(None));
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
 
     std::thread::Builder::new()
@@ -1968,6 +2123,7 @@ fn spawn_win_linux_h264_worker(
     Some(NativeCaptureStream {
         cmd_tx,
         frame_rx,
+        last_error,
         #[cfg(target_os = "windows")]
         label: "Windows DXGI/GDI + OpenH264 SIMD",
         #[cfg(target_os = "linux")]
@@ -1992,6 +2148,7 @@ fn spawn_sck_capture(
     tokio::process::Child,
     tokio::process::ChildStdin,
     mpsc::Receiver<(u32, u32, EncodedFrameKind, Bytes)>,
+    Arc<parking_lot::Mutex<Option<String>>>,
 )> {
     let helper_bin = resolve_sck_helper()?;
     let mut child = tokio::process::Command::new(&helper_bin)
@@ -2006,13 +2163,35 @@ fn spawn_sck_capture(
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .ok()?;
     let stdin = child.stdin.take()?;
     let mut stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
     let (frame_tx, frame_rx) = mpsc::channel::<(u32, u32, EncodedFrameKind, Bytes)>(8);
+    let last_error = Arc::new(parking_lot::Mutex::new(None::<String>));
+    let last_err_c = last_error.clone();
+
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            eprintln!("{trimmed}");
+            if let Some(payload) = trimmed.strip_prefix("QLINK_CAPTURE_ERROR:") {
+                *last_err_c.lock() = Some(payload.to_string());
+            } else {
+                let mut guard = last_err_c.lock();
+                if guard.is_none() {
+                    *guard = Some(trimmed.to_string());
+                }
+            }
+        }
+    });
 
     tokio::spawn(async move {
         let mut hdr = [0u8; 16];
@@ -2037,7 +2216,7 @@ fn spawn_sck_capture(
         }
     });
 
-    Some((child, stdin, frame_rx))
+    Some((child, stdin, frame_rx, last_error))
 }
 
 #[cfg(target_os = "macos")]
@@ -2118,5 +2297,22 @@ mod tests {
             }
         }
         assert!(upgraded, "sustained clean headroom should smoothly upgrade");
+    }
+
+    #[test]
+    fn classify_capture_error_maps_tcc_display_and_generic() {
+        let (code, msg, hint) =
+            classify_capture_error("permission_denied: 用户拒绝了应用程序、窗口、显示器捕捉的TCC");
+        assert_eq!(code, "permission_denied");
+        assert!(msg.contains("TCC"));
+        assert!(hint.contains("录屏"));
+
+        let (code2, msg2, _) = classify_capture_error("no_display: No displays available");
+        assert_eq!(code2, "no_display");
+        assert!(msg2.contains("显示器"));
+
+        let (code3, msg3, _) = classify_capture_error("unexpected compositor failure");
+        assert_eq!(code3, "capture_failed");
+        assert!(msg3.contains("unexpected compositor failure"));
     }
 }

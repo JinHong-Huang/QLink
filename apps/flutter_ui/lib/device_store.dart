@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'remote_native_bridge.dart';
+
 enum LinkRouteType { lanDirect, p2pPunch, relay, unknown }
 
 enum DeviceOnlineState { unknown, checking, online, authFailed, offline }
@@ -237,6 +239,9 @@ class DeviceStore {
 
   static String _defaultPath() {
     final sep = Platform.pathSeparator;
+    if (Platform.isAndroid && AndroidRemoteController.cachedDataDir.isNotEmpty) {
+      return '${AndroidRemoteController.cachedDataDir}${sep}devices.json';
+    }
     final home = Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
         Directory.systemTemp.path;
