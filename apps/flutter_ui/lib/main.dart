@@ -6,6 +6,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_logger.dart';
 import 'bridge.dart';
 import 'device_store.dart';
 import 'l10n/l10n.dart';
@@ -241,6 +242,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
           if (instanceKey != _activeControlInstanceKey) return;
           switch (state) {
             case 'ready':
+              AppLogStore.instance.info('control', '远程控制窗口首帧就绪 ($instanceKey)');
               if (_controlLaunching) {
                 setState(() => _controlLaunching = false);
               }
@@ -249,6 +251,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
                 setState(() => _controlLaunching = false);
               }
               if (error != null && error.trim().isNotEmpty) {
+                AppLogStore.instance.error('control', error.trim());
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text(error.trim()),
@@ -257,6 +260,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
                 );
               }
             case 'closed':
+              AppLogStore.instance.info('control', '远程控制窗口已关闭 ($instanceKey)');
               setState(() {
                 _activeControlInstanceKey = null;
                 _controlLaunching = false;
@@ -890,9 +894,12 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _toggleHostRunning({bool resetCert = false}) async {
+  Future<void> _toggleHostRunning({
+    bool resetCert = false,
+    bool forceRestart = false,
+  }) async {
     if (_hostStarting) return;
-    if (_hostProc != null && !resetCert) {
+    if (_hostProc != null && !resetCert && !forceRestart) {
       final old = _hostProc;
       setState(() {
         _hostProc = null;
@@ -900,14 +907,13 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
         _hostPortInUse = false;
         _consoleLog = 'Local host daemon stopped.';
       });
-      old?.stop();
+      await old?.stopAndWait();
       return;
     }
-    if (_hostProc != null && resetCert) {
+    if (_hostProc != null) {
       final old = _hostProc;
       setState(() => _hostProc = null);
-      old?.stop();
-      await Future<void>.delayed(const Duration(milliseconds: 260));
+      await old?.stopAndWait();
       if (!mounted) return;
     }
     setState(() {
@@ -1060,7 +1066,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       });
       await _loadLocalHostInfo();
       if (!mounted) return;
-      await _toggleHostRunning();
+      await _toggleHostRunning(forceRestart: true);
     } catch (e) {
       if (!mounted) return;
       setState(() => _hostError = e.toString());
@@ -1334,9 +1340,14 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       _controlLaunching = true;
       _consoleLog = 'Opening Flutter self-rendered remote window for $target ...';
     });
+    AppLogStore.instance.info(
+      'control',
+      '启动远程控制窗口 target=$target instance=$instanceKey',
+    );
     try {
       await _windowCoordinator.openToolWindow(payload: payload);
     } catch (e) {
+      AppLogStore.instance.error('control', '打开远程控制窗口失败: $e');
       if (!mounted) return;
       setState(() {
         _activeControlInstanceKey = null;
@@ -1854,6 +1865,33 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
             ),
           ),
           const Spacer(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+            child: ValueListenableBuilder<int>(
+              valueListenable: AppLogStore.instance.errorCount,
+              builder: (_, errs, _) {
+                return OutlinedButton.icon(
+                  onPressed: () => showAppLogDialog(context),
+                  icon: Icon(
+                    Icons.article_outlined,
+                    size: 16,
+                    color: errs > 0 ? p.danger : p.inkSecondary,
+                  ),
+                  label: Text(
+                    errs > 0 ? s.btnSidebarLogsCount(errs) : s.btnSidebarLogs,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: errs > 0 ? p.danger : p.inkPrimary,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(36),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                );
+              },
+            ),
+          ),
           // Network Status Pill (Theme & Language live exclusively in Settings!)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 18),

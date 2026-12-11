@@ -48,6 +48,8 @@ class FakeRemoteControlSession implements RemoteControlSession {
   @override
   final ValueNotifier<String?> errorMessage = ValueNotifier(null);
   @override
+  final ValueNotifier<String?> closeReason = ValueNotifier(null);
+  @override
   final ValueNotifier<bool> closed = ValueNotifier(false);
 
   final List<String> events = [];
@@ -329,6 +331,64 @@ void main() {
       await mouse.up();
       await tester.pump();
       expect(fake.events.any((e) => e.startsWith('btn:')), isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'RemoteDesktopPage keeps window open with error/reconnect/log actions on unexpected close, and closes only on user_stopped',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fake = FakeRemoteControlSession();
+      fake.telemetry.value = null;
+      int closeCalls = 0;
+      int reconnectCalls = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildQlinkTheme(Brightness.light),
+          locale: const Locale('zh', 'CN'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: qlinkSupportedLocales,
+          home: RemoteDesktopPage(
+            session: fake,
+            title: 'ubuntu-lab',
+            initialPeerOs: 'linux',
+            desktopMode: true,
+            onCloseRequested: () => closeCalls++,
+            onReconnect: () => reconnectCalls++,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Unexpected error + disconnect must keep window open so user sees cause.
+      fake.errorMessage.value = '控制通道断开: peer closed stream';
+      fake.closeReason.value = '控制通道断开: peer closed stream';
+      fake.closed.value = true;
+      await tester.pump();
+
+      expect(closeCalls, 0);
+      expect(find.text('无法获取远端画面'), findsOneWidget);
+      expect(find.text('复制原因'), findsOneWidget);
+      expect(find.text('查看日志'), findsOneWidget);
+      expect(find.text('重新连接'), findsOneWidget);
+
+      await tester.tap(find.text('重新连接'));
+      await tester.pump();
+      expect(reconnectCalls, 1);
+
+      // Clean user-initiated stop with no error triggers onCloseRequested.
+      fake.closed.value = false;
+      fake.errorMessage.value = null;
+      fake.closeReason.value = 'user_stopped';
+      fake.closed.value = true;
+      await tester.pump();
+      expect(closeCalls, 1);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },

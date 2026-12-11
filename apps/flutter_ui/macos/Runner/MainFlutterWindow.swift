@@ -243,6 +243,7 @@ private final class QlinkMacHardwareDecoder {
   private let onSize: (Int, Int, String) -> Void
   private let onRequestKeyframe: () -> Void
   private let onCodecFallback: (String) -> Void
+  private let onLog: (String, String) -> Void
 
   private var session: VTDecompressionSession?
   private var fmtDesc: CMVideoFormatDescription?
@@ -253,6 +254,9 @@ private final class QlinkMacHardwareDecoder {
   private var waitingForKey: Bool = true
   private var hevcFailed: Bool = false
   private var requestedH264: Bool = false
+  private var requestedJpeg: Bool = false
+  private var h264ConsecutiveErrors: Int = 0
+  private var loggedFirstFrame: Bool = false
   private var lastKfRequestNs: UInt64 = 0
   private var disposed: Bool = false
 
@@ -262,7 +266,8 @@ private final class QlinkMacHardwareDecoder {
     textureId: Int64,
     onSize: @escaping (Int, Int, String) -> Void,
     onRequestKeyframe: @escaping () -> Void,
-    onCodecFallback: @escaping (String) -> Void
+    onCodecFallback: @escaping (String) -> Void,
+    onLog: @escaping (String, String) -> Void
   ) {
     self.texture = texture
     self.registry = registry
@@ -270,6 +275,7 @@ private final class QlinkMacHardwareDecoder {
     self.onSize = onSize
     self.onRequestKeyframe = onRequestKeyframe
     self.onCodecFallback = onCodecFallback
+    self.onLog = onLog
   }
 
   func submitFrame(kind: UInt8, width: Int, height: Int, payload: Data) {
@@ -324,7 +330,12 @@ private final class QlinkMacHardwareDecoder {
 
   private func decodeOnQueue(kind: UInt8, width: Int, height: Int, payload: Data) {
     if disposed { return }
+    if !loggedFirstFrame {
+      loggedFirstFrame = true
+      onLog("info", "First video frame kind=\(kind) size=\(width)x\(height) bytes=\(payload.count)")
+    }
     if kind == 0 {
+      h264ConsecutiveErrors = 0
       decodeJpeg(payload)
       return
     }
@@ -336,6 +347,9 @@ private final class QlinkMacHardwareDecoder {
         requestedH264 = true
         onCodecFallback("h264")
       }
+      return
+    }
+    if !isHevc && requestedJpeg {
       return
     }
     if !isKey && waitingForKey {
@@ -354,6 +368,7 @@ private final class QlinkMacHardwareDecoder {
           hevcFailed = true
           if !requestedH264 {
             requestedH264 = true
+            onLog("warn", "VideoToolbox HEVC unsupported or failed, switching to H.264")
             onCodecFallback("h264")
           }
           return
@@ -363,19 +378,19 @@ private final class QlinkMacHardwareDecoder {
         return
       }
       let sliceNals = nals.filter {
-        guard let b = $0.first else { return false }
+        guard let b = $0.first, !$0.isEmpty else { return false }
         let t = (b >> 1) & 0x3F
         return t != 32 && t != 33 && t != 34
       }
       if !sliceNals.isEmpty {
-        decodeVclNals(sliceNals, label: "HEVC 硬解")
+        decodeVclNals(sliceNals, label: "HEVC 硬解", allowJpegFallback: false)
       }
     } else {
       let sps = nals.first { !$0.isEmpty && ($0[0] & 0x1F) == 7 }
       let pps = nals.first { !$0.isEmpty && ($0[0] & 0x1F) == 8 }
       if isKey, let sps, let pps {
         if !configureH264(sps: sps, pps: pps) {
-          throttledKeyframeRequest()
+          recordH264Failure(reason: "configureH264 returned false")
           return
         }
       } else if activeMode != "h264" || session == nil {
@@ -383,13 +398,26 @@ private final class QlinkMacHardwareDecoder {
         return
       }
       let sliceNals = nals.filter {
-        guard let b = $0.first else { return false }
+        guard let b = $0.first, !$0.isEmpty else { return false }
         let t = b & 0x1F
-        return t != 7 && t != 8
+        return t != 7 && t != 8 && t != 9 && t != 10 && t != 11 && t != 12
       }
       if !sliceNals.isEmpty {
-        decodeVclNals(sliceNals, label: "H.264 硬解")
+        decodeVclNals(sliceNals, label: "H.264 硬解", allowJpegFallback: true)
       }
+    }
+  }
+
+  private func recordH264Failure(reason: String) {
+    h264ConsecutiveErrors += 1
+    onLog("warn", "H.264 decode warning (\(h264ConsecutiveErrors)): \(reason)")
+    waitingForKey = true
+    if h264ConsecutiveErrors >= 3 && !requestedJpeg {
+      requestedJpeg = true
+      onLog("warn", "VideoToolbox H.264 failed repeatedly, requesting JPEG fallback")
+      onCodecFallback("jpeg")
+    } else {
+      throttledKeyframeRequest()
     }
   }
 
@@ -424,74 +452,85 @@ private final class QlinkMacHardwareDecoder {
   }
 
   private func configureHevc(vps: Data, sps: Data, pps: Data) -> Bool {
-    if activeMode == "hevc", session != nil, let existing = fmtDesc {
-      let existingDims = CMVideoFormatDescriptionGetDimensions(existing)
-      var newFmt: CMVideoFormatDescription?
-      let ns = [vps as NSData, sps as NSData, pps as NSData]
-      var ptrs = ns.map { $0.bytes.assumingMemoryBound(to: UInt8.self) }
-      var sizes = ns.map { $0.length }
-      let st = ptrs.withUnsafeMutableBufferPointer { pBuf in
-        sizes.withUnsafeMutableBufferPointer { sBuf in
-          CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-            allocator: nil,
-            parameterSetCount: 3,
-            parameterSetPointers: pBuf.baseAddress!,
-            parameterSetSizes: sBuf.baseAddress!,
-            nalUnitHeaderLength: 4,
-            extensions: nil,
-            formatDescriptionOut: &newFmt
-          )
+    guard !vps.isEmpty, !sps.isEmpty, !pps.isEmpty else { return false }
+    var newFmt: CMVideoFormatDescription?
+    var st: OSStatus = -1
+    vps.withUnsafeBytes { vpsBuf in
+      sps.withUnsafeBytes { spsBuf in
+        pps.withUnsafeBytes { ppsBuf in
+          guard
+            let vpsPtr = vpsBuf.baseAddress?.assumingMemoryBound(to: UInt8.self),
+            let spsPtr = spsBuf.baseAddress?.assumingMemoryBound(to: UInt8.self),
+            let ppsPtr = ppsBuf.baseAddress?.assumingMemoryBound(to: UInt8.self)
+          else { return }
+          var ptrs = [vpsPtr, spsPtr, ppsPtr]
+          var sizes = [vps.count, sps.count, pps.count]
+          st = ptrs.withUnsafeMutableBufferPointer { pBuf in
+            sizes.withUnsafeMutableBufferPointer { sBuf in
+              guard let pBase = pBuf.baseAddress, let sBase = sBuf.baseAddress else {
+                return -1
+              }
+              return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                allocator: nil,
+                parameterSetCount: 3,
+                parameterSetPointers: pBase,
+                parameterSetSizes: sBase,
+                nalUnitHeaderLength: 4,
+                extensions: nil,
+                formatDescriptionOut: &newFmt
+              )
+            }
+          }
         }
       }
-      if st == noErr, let nf = newFmt {
-        let newDims = CMVideoFormatDescriptionGetDimensions(nf)
-        if existingDims.width == newDims.width && existingDims.height == newDims.height {
-          return true
-        }
-        return rebuildDecompressionSession(fmt: nf, mode: "hevc")
-      }
+    }
+    guard st == noErr, let nf = newFmt else {
+      onLog("warn", "HEVC format desc failed OSStatus=\(st)")
       return false
     }
-
-    var newFmt: CMVideoFormatDescription?
-    let ns = [vps as NSData, sps as NSData, pps as NSData]
-    var ptrs = ns.map { $0.bytes.assumingMemoryBound(to: UInt8.self) }
-    var sizes = ns.map { $0.length }
-    let st = ptrs.withUnsafeMutableBufferPointer { pBuf in
-      sizes.withUnsafeMutableBufferPointer { sBuf in
-        CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-          allocator: nil,
-          parameterSetCount: 3,
-          parameterSetPointers: pBuf.baseAddress!,
-          parameterSetSizes: sBuf.baseAddress!,
-          nalUnitHeaderLength: 4,
-          extensions: nil,
-          formatDescriptionOut: &newFmt
-        )
+    if activeMode == "hevc", session != nil, let existing = fmtDesc {
+      let existingDims = CMVideoFormatDescriptionGetDimensions(existing)
+      let newDims = CMVideoFormatDescriptionGetDimensions(nf)
+      if existingDims.width == newDims.width && existingDims.height == newDims.height {
+        return true
       }
     }
-    guard st == noErr, let nf = newFmt else { return false }
     return rebuildDecompressionSession(fmt: nf, mode: "hevc")
   }
 
   private func configureH264(sps: Data, pps: Data) -> Bool {
+    guard !sps.isEmpty, !pps.isEmpty else { return false }
     var newFmt: CMVideoFormatDescription?
-    let ns = [sps as NSData, pps as NSData]
-    var ptrs = ns.map { $0.bytes.assumingMemoryBound(to: UInt8.self) }
-    var sizes = ns.map { $0.length }
-    let st = ptrs.withUnsafeMutableBufferPointer { pBuf in
-      sizes.withUnsafeMutableBufferPointer { sBuf in
-        CMVideoFormatDescriptionCreateFromH264ParameterSets(
-          allocator: nil,
-          parameterSetCount: 2,
-          parameterSetPointers: pBuf.baseAddress!,
-          parameterSetSizes: sBuf.baseAddress!,
-          nalUnitHeaderLength: 4,
-          formatDescriptionOut: &newFmt
-        )
+    var st: OSStatus = -1
+    sps.withUnsafeBytes { spsBuf in
+      pps.withUnsafeBytes { ppsBuf in
+        guard
+          let spsPtr = spsBuf.baseAddress?.assumingMemoryBound(to: UInt8.self),
+          let ppsPtr = ppsBuf.baseAddress?.assumingMemoryBound(to: UInt8.self)
+        else { return }
+        var ptrs = [spsPtr, ppsPtr]
+        var sizes = [sps.count, pps.count]
+        st = ptrs.withUnsafeMutableBufferPointer { pBuf in
+          sizes.withUnsafeMutableBufferPointer { sBuf in
+            guard let pBase = pBuf.baseAddress, let sBase = sBuf.baseAddress else {
+              return -1
+            }
+            return CMVideoFormatDescriptionCreateFromH264ParameterSets(
+              allocator: nil,
+              parameterSetCount: 2,
+              parameterSetPointers: pBase,
+              parameterSetSizes: sBase,
+              nalUnitHeaderLength: 4,
+              formatDescriptionOut: &newFmt
+            )
+          }
+        }
       }
     }
-    guard st == noErr, let nf = newFmt else { return false }
+    guard st == noErr, let nf = newFmt else {
+      onLog("warn", "H.264 format desc failed OSStatus=\(st) (sps=\(sps.count)B pps=\(pps.count)B)")
+      return false
+    }
     if activeMode == "h264", session != nil, let existing = fmtDesc {
       let existingDims = CMVideoFormatDescriptionGetDimensions(existing)
       let newDims = CMVideoFormatDescriptionGetDimensions(nf)
@@ -519,9 +558,12 @@ private final class QlinkMacHardwareDecoder {
       decompressionSessionOut: &vtSession
     )
     guard st == noErr, let s = vtSession else {
+      onLog("error", "VTDecompressionSessionCreate(\(mode)) failed OSStatus=\(st)")
       return false
     }
     VTSessionSetProperty(s, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+    let dims = CMVideoFormatDescriptionGetDimensions(fmt)
+    onLog("info", "VideoToolbox ready mode=\(mode) \(dims.width)x\(dims.height)")
     session = s
     fmtDesc = fmt
     activeMode = mode
@@ -529,14 +571,16 @@ private final class QlinkMacHardwareDecoder {
     return true
   }
 
-  private func decodeVclNals(_ nals: [Data], label: String) {
+  private func decodeVclNals(_ nals: [Data], label: String, allowJpegFallback: Bool) {
     guard let s = session, let fmt = fmtDesc else { return }
+    let validNals = nals.filter { !$0.isEmpty }
+    if validNals.isEmpty { return }
     var totalLen = 0
-    for n in nals { totalLen += 4 + n.count }
+    for n in validNals { totalLen += 4 + n.count }
     if totalLen <= 4 { return }
 
     var avcc = Data(capacity: totalLen)
-    for n in nals {
+    for n in validNals {
       var lenBE = UInt32(n.count).bigEndian
       withUnsafeBytes(of: &lenBE) { avcc.append(contentsOf: $0) }
       avcc.append(n)
@@ -555,9 +599,10 @@ private final class QlinkMacHardwareDecoder {
       blockBufferOut: &blockBuf
     )
     guard bStatus == kCMBlockBufferNoErr, let bb = blockBuf else { return }
-    let rStatus = avcc.withUnsafeBytes { rawPtr in
-      CMBlockBufferReplaceDataBytes(
-        with: rawPtr.baseAddress!,
+    let rStatus = avcc.withUnsafeBytes { rawPtr -> OSStatus in
+      guard let baseAddr = rawPtr.baseAddress else { return kCMBlockBufferBadOffsetParameterErr }
+      return CMBlockBufferReplaceDataBytes(
+        with: baseAddr,
         blockBuffer: bb,
         offsetIntoDestination: 0,
         dataLength: avcc.count
@@ -587,12 +632,25 @@ private final class QlinkMacHardwareDecoder {
       flags: [],
       infoFlagsOut: &infoFlags
     ) { [weak self] status, _, imageBuffer, _, _ in
-      guard let self, status == noErr, let pb = imageBuffer else { return }
-      self.publishPixelBuffer(pb, label: label)
+      guard let self else { return }
+      if status == noErr, let pb = imageBuffer {
+        self.queue.async { [weak self] in
+          self?.h264ConsecutiveErrors = 0
+        }
+        self.publishPixelBuffer(pb, label: label)
+      } else if status != noErr && allowJpegFallback {
+        self.queue.async { [weak self] in
+          self?.recordH264Failure(reason: "async VT decode OSStatus=\(status)")
+        }
+      }
     }
     if dStatus != noErr {
-      waitingForKey = true
-      throttledKeyframeRequest()
+      if allowJpegFallback {
+        recordH264Failure(reason: "sync VT decode OSStatus=\(dStatus)")
+      } else {
+        waitingForKey = true
+        throttledKeyframeRequest()
+      }
     } else {
       waitingForKey = false
     }
@@ -692,9 +750,13 @@ private final class QlinkMacRemoteSession {
   }
 }
 
+private final class WeakMacSessionBox {
+  weak var session: QlinkMacRemoteSession?
+}
+
 private final class QlinkMacRemotePlugin: NSObject, FlutterStreamHandler {
-  private weak var registrar: (any FlutterPluginRegistrar)?
-  private var textures: FlutterTextureRegistry { registrar!.textures }
+  private let registrar: any FlutterPluginRegistrar
+  private var textures: FlutterTextureRegistry { registrar.textures }
   private var eventSink: FlutterEventSink?
   private var sessions: [UInt64: QlinkMacRemoteSession] = [:]
   private var closeObserver: NSObjectProtocol?
@@ -779,8 +841,9 @@ private final class QlinkMacRemotePlugin: NSObject, FlutterStreamHandler {
       }
       sess.decoder.releaseDecoder()
       let tid = sess.textureId
-      DispatchQueue.main.async { [weak self] in
-        self?.registrar?.textures.unregisterTexture(tid)
+      let texRegistry = registrar.textures
+      DispatchQueue.main.async {
+        texRegistry.unregisterTexture(tid)
       }
     }
   }
@@ -792,8 +855,9 @@ private final class QlinkMacRemotePlugin: NSObject, FlutterStreamHandler {
     if let sess {
       sess.decoder.releaseDecoder()
       let tid = sess.textureId
-      DispatchQueue.main.async { [weak self] in
-        self?.registrar?.textures.unregisterTexture(tid)
+      let texRegistry = registrar.textures
+      DispatchQueue.main.async {
+        texRegistry.unregisterTexture(tid)
       }
     }
   }
@@ -816,20 +880,17 @@ private final class QlinkMacRemotePlugin: NSObject, FlutterStreamHandler {
         )
         return
       }
-      guard let reg = registrar else {
-        result(FlutterError(code: "NO_ENGINE", message: "PluginRegistrar unavailable", details: nil))
-        return
-      }
       let tex = QlinkMacVideoTexture()
-      let texReg = reg.textures
+      let texReg = registrar.textures
       let tid = texReg.register(tex)
-      var holder: QlinkMacRemoteSession?
+      let box = WeakMacSessionBox()
       let dec = QlinkMacHardwareDecoder(
         texture: tex,
         registry: texReg,
         textureId: tid,
         onSize: { [weak self] w, h, lbl in
-          holder?.runOrQueue { [weak self] in
+          guard let holder = box.session else { return }
+          holder.runOrQueue { [weak self, weak holder] in
             guard let s = holder else { return }
             self?.emitEvent([
               "type": "video_size",
@@ -841,18 +902,32 @@ private final class QlinkMacRemotePlugin: NSObject, FlutterStreamHandler {
           }
         },
         onRequestKeyframe: {
-          holder?.runOrQueue {
+          guard let holder = box.session else { return }
+          holder.runOrQueue { [weak holder] in
             guard let s = holder, s.nativeHandle != 0 else { return }
             QlinkFfiBridgeApi.shared?.requestKeyframe(s.nativeHandle)
           }
         },
         onCodecFallback: { codec in
-          holder?.runOrQueue {
+          guard let holder = box.session else { return }
+          holder.runOrQueue { [weak holder] in
             guard let s = holder, s.nativeHandle != 0 else { return }
             let json = "{\"codec\":\"\(codec)\"}"
             json.withCString { cStr in
               QlinkFfiBridgeApi.shared?.sendPolicyJson(s.nativeHandle, cStr)
             }
+          }
+        },
+        onLog: { [weak self] level, msg in
+          guard let holder = box.session else { return }
+          holder.runOrQueue { [weak self, weak holder] in
+            guard let s = holder else { return }
+            self?.emitEvent([
+              "type": "log",
+              "handle": s.nativeHandle,
+              "level": level,
+              "message": msg,
+            ])
           }
         }
       )
@@ -862,7 +937,7 @@ private final class QlinkMacRemotePlugin: NSObject, FlutterStreamHandler {
         decoder: dec,
         plugin: self
       )
-      holder = sessionObj
+      box.session = sessionObj
       let ud = Unmanaged.passRetained(sessionObj).toOpaque()
 
       let onConn: QlinkFfiBridgeApi.CStrCb = { rawUd, cStr in

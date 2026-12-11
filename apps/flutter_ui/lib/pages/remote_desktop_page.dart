@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app_logger.dart';
 import '../bridge.dart';
 import '../keyboard_mapper.dart';
 import '../l10n/l10n.dart';
@@ -28,6 +29,7 @@ class RemoteDesktopPage extends StatefulWidget {
   final VoidCallback? onFirstFrame;
   final VoidCallback? onCloseRequested;
   final VoidCallback? onToggleFullscreen;
+  final VoidCallback? onReconnect;
 
   const RemoteDesktopPage({
     super.key,
@@ -41,6 +43,7 @@ class RemoteDesktopPage extends StatefulWidget {
     this.onFirstFrame,
     this.onCloseRequested,
     this.onToggleFullscreen,
+    this.onReconnect,
   });
 
   @override
@@ -197,7 +200,12 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   }
 
   void _onSessionClosed() {
-    if (widget.session.closed.value && mounted) {
+    if (!widget.session.closed.value || !mounted) return;
+    final reason = widget.session.closeReason.value?.trim() ?? '';
+    final errMsg = widget.session.errorMessage.value?.trim() ?? '';
+    // Keep window open if session terminated unexpectedly or with an error so the
+    // user can inspect/copy diagnostics instead of experiencing an instant close.
+    if (reason == 'user_stopped' && errMsg.isEmpty) {
       _requestClose();
     }
   }
@@ -951,47 +959,25 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                           final titleLine = parts.first;
                           final detailHint = parts.length > 1
                               ? parts.sublist(1).join('\n')
-                              : '请检查被控端录屏权限、显示器状态或网络连接后重试。';
+                              : s.remoteFrameErrorDefaultHint;
                           return Center(
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 440),
-                              child: Container(
-                                margin: const EdgeInsets.symmetric(horizontal: 20),
-                                padding: const EdgeInsets.all(18),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xEB0F172A),
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(
-                                    color: const Color(0xFFF87171)
-                                        .withValues(alpha: 0.65),
-                                  ),
+                              child: QAlertBanner(
+                                tone: QAlertTone.danger,
+                                darkSurface: true,
+                                icon: Icons.warning_amber_rounded,
+                                title: s.remoteFrameErrorTitle,
+                                margin: const EdgeInsets.symmetric(
+                                  horizontal: 20,
                                 ),
-                                child: Column(
+                                padding: const EdgeInsets.all(18),
+                                borderRadius: 16,
+                                body: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.warning_amber_rounded,
-                                          color: Color(0xFFF87171),
-                                          size: 20,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            '无法获取远端画面',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 15,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
+                                    SelectableText(
                                       titleLine,
                                       style: const TextStyle(
                                         color: Color(0xFFFCA5A5),
@@ -1000,33 +986,79 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                                       ),
                                     ),
                                     const SizedBox(height: 6),
-                                    Text(
+                                    SelectableText(
                                       detailHint,
                                       style: TextStyle(
-                                        color: Colors.white.withValues(alpha: 0.82),
+                                        color: Colors.white.withValues(
+                                          alpha: 0.82,
+                                        ),
                                         fontSize: 12.5,
                                         height: 1.45,
                                       ),
                                     ),
                                     const SizedBox(height: 14),
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.end,
-                                      children: [
-                                        TextButton(
-                                          onPressed: _requestClose,
-                                          child: const Text('关闭返回'),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        FilledButton.icon(
-                                          onPressed: () =>
-                                              widget.session.requestKeyframe(),
-                                          icon: const Icon(
-                                            Icons.refresh_rounded,
-                                            size: 16,
-                                          ),
-                                          label: const Text('刷新重试'),
-                                        ),
-                                      ],
+                                    ValueListenableBuilder<bool>(
+                                      valueListenable: widget.session.closed,
+                                      builder: (_, isClosed, _) {
+                                        final canReconnect =
+                                            isClosed && widget.onReconnect != null;
+                                        return Wrap(
+                                          spacing: 8,
+                                          runSpacing: 8,
+                                          alignment: WrapAlignment.end,
+                                          children: [
+                                            TextButton.icon(
+                                              onPressed: () async {
+                                                final messenger =
+                                                    ScaffoldMessenger.of(context);
+                                                final toast = s.toastReasonCopied;
+                                                final txt =
+                                                    '${errMsg.trim()}\n\n${AppLogStore.instance.exportText()}';
+                                                await Clipboard.setData(
+                                                  ClipboardData(text: txt),
+                                                );
+                                                if (!mounted) return;
+                                                messenger.showSnackBar(
+                                                  SnackBar(content: Text(toast)),
+                                                );
+                                              },
+                                              icon: const Icon(
+                                                Icons.copy_rounded,
+                                                size: 15,
+                                              ),
+                                              label: Text(s.btnCopyReason),
+                                            ),
+                                            TextButton.icon(
+                                              onPressed: () =>
+                                                  showAppLogDialog(context),
+                                              icon: const Icon(
+                                                Icons.article_outlined,
+                                                size: 15,
+                                              ),
+                                              label: Text(s.btnViewLogs),
+                                            ),
+                                            TextButton(
+                                              onPressed: _requestClose,
+                                              child: Text(s.btnCloseReturn),
+                                            ),
+                                            FilledButton.icon(
+                                              onPressed: canReconnect
+                                                  ? widget.onReconnect
+                                                  : () => widget.session
+                                                      .requestKeyframe(),
+                                              icon: const Icon(
+                                                Icons.refresh_rounded,
+                                                size: 16,
+                                              ),
+                                              label: Text(
+                                                canReconnect
+                                                    ? s.btnReconnect
+                                                    : s.btnRefreshRetry,
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
                                     ),
                                   ],
                                 ),
@@ -1038,65 +1070,29 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                           return Center(
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 420),
-                              child: Container(
-                                margin: const EdgeInsets.symmetric(horizontal: 20),
+                              child: QAlertBanner(
+                                tone: QAlertTone.warning,
+                                darkSurface: true,
+                                icon: Icons.hourglass_bottom_rounded,
+                                title: s.remoteWaitTimeoutTitle,
+                                message: s.remoteWaitTimeoutHint,
+                                margin: const EdgeInsets.symmetric(
+                                  horizontal: 20,
+                                ),
                                 padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xE60F172A),
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(
-                                    color: const Color(0xFFFBBF24)
-                                        .withValues(alpha: 0.55),
+                                borderRadius: 14,
+                                actionsAlignment: WrapAlignment.end,
+                                actions: [
+                                  FilledButton.tonalIcon(
+                                    onPressed: () =>
+                                        widget.session.requestKeyframe(),
+                                    icon: const Icon(
+                                      Icons.refresh_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(s.btnRequestFrameAgain),
                                   ),
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Row(
-                                      children: [
-                                        Icon(
-                                          Icons.hourglass_bottom_rounded,
-                                          color: Color(0xFFFBBF24),
-                                          size: 18,
-                                        ),
-                                        SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            '已连接，但尚未收到视频画面',
-                                            style: TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      '若被控端为 macOS，请检查其「系统设置 → 隐私与安全性 → 录屏与系统录音」是否已授权并重启；或确认被控端未处于锁屏状态。',
-                                      style: TextStyle(
-                                        color: Colors.white.withValues(alpha: 0.8),
-                                        fontSize: 12,
-                                        height: 1.45,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 10),
-                                    Align(
-                                      alignment: Alignment.centerRight,
-                                      child: FilledButton.tonalIcon(
-                                        onPressed: () =>
-                                            widget.session.requestKeyframe(),
-                                        icon: const Icon(
-                                          Icons.refresh_rounded,
-                                          size: 16,
-                                        ),
-                                        label: const Text('重新请求画面'),
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                                ],
                               ),
                             ),
                           );
@@ -1159,7 +1155,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                 child: IconButton.filledTonal(
                   onPressed: () => setState(() => _hudVisible = true),
                   icon: const Icon(Icons.tune_rounded, size: 18),
-                  tooltip: '显示控制栏',
+                  tooltip: s.tooltipShowHud,
                 ),
               ),
 
@@ -1239,7 +1235,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
             if (_isDesktop) ...[
               _hudAction(
                 icon: Icons.mouse_rounded,
-                label: '键鼠',
+                label: s.hudInput,
                 active: _desktopInputEnabled,
                 onTap: () {
                   final next = !_desktopInputEnabled;
@@ -1255,7 +1251,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                 icon: _nativePixelMode
                     ? Icons.fit_screen_rounded
                     : Icons.aspect_ratio_rounded,
-                label: _nativePixelMode ? '适应' : '1:1',
+                label: _nativePixelMode ? s.hudFit : s.hudNativeScale,
                 active: _nativePixelMode,
                 onTap: () {
                   setState(() {
@@ -1267,7 +1263,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
               const SizedBox(width: 4),
               _hudAction(
                 icon: Icons.tune_rounded,
-                label: '调策略',
+                label: s.hudStrategy,
                 active: false,
                 onTap: _openStrategySheet,
               ),
@@ -1276,7 +1272,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                 icon: _desktopFullscreen
                     ? Icons.fullscreen_exit_rounded
                     : Icons.fullscreen_rounded,
-                label: '全屏',
+                label: s.hudFullscreen,
                 active: _desktopFullscreen,
                 onTap: () {
                   setState(() => _desktopFullscreen = !_desktopFullscreen);
@@ -1339,13 +1335,23 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
             ],
             IconButton(
               visualDensity: VisualDensity.compact,
+              onPressed: () => showAppLogDialog(context),
+              icon: const Icon(
+                Icons.article_outlined,
+                color: Colors.white70,
+                size: 18,
+              ),
+              tooltip: s.tooltipViewCopyLogs,
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
               onPressed: () => setState(() => _hudVisible = false),
               icon: const Icon(
                 Icons.visibility_off_outlined,
                 color: Colors.white70,
                 size: 18,
               ),
-              tooltip: '收起控制栏',
+              tooltip: s.tooltipHideHud,
             ),
           ],
         ),

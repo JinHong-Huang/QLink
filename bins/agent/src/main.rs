@@ -259,6 +259,12 @@ async fn main() -> Result<()> {
         (args.rendezvous, args.server_key)
     };
 
+    let _pid_guard = {
+        let pid_path = args.data_dir.join("agent.pid");
+        terminate_previous_agent_if_running(&pid_path);
+        PidFileGuard::create(pid_path)
+    };
+
     let allow_plaintext = !args.no_plaintext;
     let node = QlinkNode::bind(bind_addr, identity.clone(), true, allow_plaintext).await?;
     let viewer = LocalViewerServer::start(args.viewer_port, !args.no_open).await?;
@@ -1118,4 +1124,142 @@ fn spawn_stdin_pin_controller(
             }
         }
     });
+}
+
+struct PidFileGuard {
+    path: PathBuf,
+    pid: u32,
+}
+
+impl PidFileGuard {
+    fn create(path: PathBuf) -> Option<Self> {
+        let pid = std::process::id();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&path, pid.to_string()).ok()?;
+        Some(Self { path, pid })
+    }
+}
+
+impl Drop for PidFileGuard {
+    fn drop(&mut self) {
+        if let Ok(raw) = std::fs::read_to_string(&self.path) {
+            if raw.trim().parse::<u32>().ok() == Some(self.pid) {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+}
+
+fn terminate_previous_agent_if_running(pid_path: &std::path::Path) {
+    let Ok(raw) = std::fs::read_to_string(pid_path) else {
+        return;
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        return;
+    };
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+
+    #[cfg(unix)]
+    {
+        let pid_str = pid.to_string();
+        let Ok(out) = std::process::Command::new("ps")
+            .args(["-p", &pid_str, "-o", "args="])
+            .output()
+        else {
+            return;
+        };
+        if !out.status.success() {
+            return;
+        }
+        let cmdline = String::from_utf8_lossy(&out.stdout);
+        if !cmdline.contains("qlink-agent") {
+            return;
+        }
+        tracing::info!(old_pid = pid, "terminating previous qlink-agent instance");
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid_str])
+            .status();
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        while std::time::Instant::now() < deadline {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &pid_str])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !alive {
+                std::thread::sleep(Duration::from_millis(80));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid_str])
+            .status();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    #[cfg(windows)]
+    {
+        let filter = format!("PID eq {pid}");
+        let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+            .output()
+        else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        if !text.contains("qlink-agent") {
+            return;
+        }
+        tracing::info!(old_pid = pid, "terminating previous qlink-agent instance");
+        let pid_str = pid.to_string();
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid_str, "/T", "/F"])
+            .status();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PidFileGuard;
+
+    #[test]
+    fn pid_file_guard_writes_and_respects_newer_pid_on_drop() {
+        let dir = std::env::temp_dir().join(format!(
+            "qlink_agent_pid_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let pid_path = dir.join("agent.pid");
+
+        {
+            let guard = PidFileGuard::create(pid_path.clone()).expect("create pid file");
+            assert_eq!(
+                std::fs::read_to_string(&pid_path).unwrap().trim(),
+                std::process::id().to_string()
+            );
+            drop(guard);
+            assert!(!pid_path.exists());
+        }
+
+        {
+            let guard = PidFileGuard::create(pid_path.clone()).expect("recreate pid file");
+            std::fs::write(&pid_path, "99999999").unwrap();
+            drop(guard);
+            // Newer PID content must not be deleted by old guard
+            assert_eq!(std::fs::read_to_string(&pid_path).unwrap(), "99999999");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

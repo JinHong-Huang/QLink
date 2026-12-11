@@ -953,6 +953,20 @@ class ManagedProcess {
       process.kill(ProcessSignal.sigint);
     }
   }
+
+  Future<void> stopAndWait({
+    Duration timeout = const Duration(milliseconds: 1200),
+  }) async {
+    stop();
+    try {
+      await process.exitCode.timeout(timeout);
+    } catch (_) {
+      try {
+        process.kill(ProcessSignal.sigkill);
+        await process.exitCode.timeout(const Duration(milliseconds: 400));
+      } catch (_) {}
+    }
+  }
 }
 
 /// Live interactive PTY shell handle wired to `qlink-cli shell --gui`.
@@ -1282,6 +1296,78 @@ class QlinkBridge {
     }
   }
 
+  Future<void> stopExistingAgentProcess(String dataDir) async {
+    Future<void> killVerifiedPid(int pid) async {
+      if (pid <= 0 || pid == ioPidFallback()) return;
+      if (Platform.isWindows) {
+        try {
+          final check = await Process.run('tasklist', [
+            '/FI',
+            'PID eq $pid',
+            '/FO',
+            'CSV',
+            '/NH',
+          ]);
+          if (check.stdout.toString().toLowerCase().contains('qlink-agent')) {
+            await Process.run('taskkill', ['/PID', '$pid', '/T', '/F']);
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+          }
+        } catch (_) {}
+        return;
+      }
+      try {
+        final check = await Process.run('ps', ['-p', '$pid', '-o', 'args=']);
+        if (check.exitCode != 0 ||
+            !check.stdout.toString().contains('qlink-agent')) {
+          return;
+        }
+        await Process.run('kill', ['-TERM', '$pid']);
+        for (var i = 0; i < 20; i++) {
+          final alive = await Process.run('kill', ['-0', '$pid']);
+          if (alive.exitCode != 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 80));
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        await Process.run('kill', ['-KILL', '$pid']);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      } catch (_) {}
+    }
+
+    try {
+      final pidFile = File('$dataDir${Platform.pathSeparator}agent.pid');
+      if (await pidFile.exists()) {
+        final parsed = int.tryParse((await pidFile.readAsString()).trim());
+        if (parsed != null) {
+          await killVerifiedPid(parsed);
+        }
+      }
+    } catch (_) {}
+
+    if (!Platform.isWindows && !Platform.isAndroid) {
+      try {
+        final res = await Process.run('pgrep', ['-f', dataDir]);
+        if (res.exitCode == 0) {
+          for (final line in LineSplitter.split(res.stdout.toString())) {
+            final p = int.tryParse(line.trim());
+            if (p != null) {
+              await killVerifiedPid(p);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  static int ioPidFallback() {
+    try {
+      return pid;
+    } catch (_) {
+      return -1;
+    }
+  }
+
   Future<ManagedProcess> startLocalAgent({
     required HostConfig host,
     required SelfHostedSettings settings,
@@ -1294,11 +1380,13 @@ class QlinkBridge {
     required void Function(int exitCode) onExit,
   }) async {
     final bin = resolveBinary('qlink-agent');
+    final agentDataDir = _dataDir('agent-data');
+    await stopExistingAgentProcess(agentDataDir);
     final hasCustom = host.pinRotation == PinRotationPolicy.permanent &&
         validateAccessSecret(host.customSecret) == null;
     final args = <String>[
       '--data-dir',
-      _dataDir('agent-data'),
+      agentDataDir,
       '--bind',
       '0.0.0.0:${host.port}',
       '--pin-rotation',

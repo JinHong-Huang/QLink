@@ -866,4 +866,151 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get btnContinueConnect => '仍然连接';
+
+  @override
+  String get dialogAntiFraudTitle => '谨防诈骗';
+
+  @override
+  String get dialogAntiFraudBody =>
+      'QLink 没有跟任何机构、政府等合作，骗子会引导你交出设备的控制权，从而导致数据、财产等损失。';
+
+  @override
+  String get btnConfirmStartHost => '已知晓，继续启动';
+
+  @override
+  String get permMacScreenTitle => '需要开启 macOS 屏幕录制权限才能被远程观看';
+
+  @override
+  String get permMacAccessTitle => '需要开启 macOS 辅助功能权限以支持远程键鼠控制';
+
+  @override
+  String get permMacBothDetail =>
+      '请在「系统设置 → 隐私与安全性」中开启「录屏与系统录音」和「辅助功能」；若刚刚重新编译过应用，请先删掉旧的 qlink_ui 条目再重新勾选并重启。';
+
+  @override
+  String get permMacScreenDetail =>
+      '请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中开启授权；若刚刚重新编译过应用，请先删掉旧的 qlink_ui 条目再重新勾选并重启。';
+
+  @override
+  String get permMacAccessDetail =>
+      '请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 qlink_ui 控制电脑，否则远端无法点击或输入按键。';
+
+  @override
+  String get btnOpenScreenPermission => '前往开启录屏权限';
+
+  @override
+  String get btnOpenAccessPermission => '前往开启辅助功能';
+
+  @override
+  String get btnRecheckPermissions => '重新检测';
+
+  @override
+  String get logDialogTitle => '运行与诊断日志';
+
+  @override
+  String get logFilterErrorsOnly => '仅看错误';
+
+  @override
+  String get logTooltipReload => '从本地日志刷新';
+
+  @override
+  String get logEmptyHint => '暂无匹配日志。若远程桌面发生连接失败或解码异常，将在此保留完整原因供复制排查。';
+
+  @override
+  String get btnClearLogs => '清空';
+
+  @override
+  String get btnCopyLogs => '复制日志';
+
+  @override
+  String get toastLogsCopied => '已复制诊断日志到剪贴板';
+
+  @override
+  String get btnSidebarLogs => '运行日志';
+
+  @override
+  String btnSidebarLogsCount(int count) {
+    return '运行日志 ($count)';
+  }
+
+  @override
+  String get btnSettingsViewLogs => '查看 / 复制诊断日志';
+
+  @override
+  String btnSettingsViewLogsErrors(int count) {
+    return '查看 / 复制诊断日志（$count 条错误）';
+  }
+
+  @override
+  String get btnViewCopyLogs => '查看/复制日志';
+
+  @override
+  String get tooltipViewCopyLogs => '查看/复制诊断日志';
+
+  @override
+  String get remoteStartFailedTitle => '无法启动远程控制会话';
+
+  @override
+  String get remoteStartingWindow => '正在启动自绘远程控制窗口...';
+
+  @override
+  String get btnCloseWindow => '关闭窗口';
+
+  @override
+  String get btnRetry => '重试';
+
+  @override
+  String get remoteFrameErrorTitle => '无法获取远端画面';
+
+  @override
+  String get remoteFrameErrorDefaultHint => '请检查被控端录屏权限、显示器状态或网络连接后重试。';
+
+  @override
+  String get btnCopyReason => '复制原因';
+
+  @override
+  String get toastReasonCopied => '已复制错误原因与日志';
+
+  @override
+  String get btnViewLogs => '查看日志';
+
+  @override
+  String get btnCloseReturn => '关闭返回';
+
+  @override
+  String get btnReconnect => '重新连接';
+
+  @override
+  String get btnRefreshRetry => '刷新重试';
+
+  @override
+  String get hudInput => '键鼠';
+
+  @override
+  String get hudFit => '适应';
+
+  @override
+  String get hudNativeScale => '1:1';
+
+  @override
+  String get hudStrategy => '调策略';
+
+  @override
+  String get hudFullscreen => '全屏';
+
+  @override
+  String get tooltipHideHud => '收起控制栏';
+
+  @override
+  String get tooltipShowHud => '显示控制栏';
+
+  @override
+  String get remoteWaitTimeoutTitle => '已连接，但尚未收到视频画面';
+
+  @override
+  String get remoteWaitTimeoutHint =>
+      '若被控端为 macOS，请检查其「系统设置 → 隐私与安全性 → 录屏与系统录音」是否已授权并重启；或确认被控端未处于锁屏状态。';
+
+  @override
+  String get btnRequestFrameAgain => '重新请求画面';
 }

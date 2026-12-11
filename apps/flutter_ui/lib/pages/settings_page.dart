@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../app_logger.dart';
 import '../bridge.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
@@ -273,6 +274,26 @@ class SettingsPage extends StatelessWidget {
                     background: p.recessed,
                   ),
                 ],
+              ),
+              const SizedBox(height: 14),
+              ValueListenableBuilder<int>(
+                valueListenable: AppLogStore.instance.errorCount,
+                builder: (_, errs, _) {
+                  final l10n = context.l10n;
+                  return OutlinedButton.icon(
+                    onPressed: () => showAppLogDialog(context),
+                    icon: Icon(
+                      Icons.article_outlined,
+                      size: 17,
+                      color: errs > 0 ? p.danger : p.inkSecondary,
+                    ),
+                    label: Text(
+                      errs > 0
+                          ? l10n.btnSettingsViewLogsErrors(errs)
+                          : l10n.btnSettingsViewLogs,
+                    ),
+                  );
+                },
               ),
             ],
           ),

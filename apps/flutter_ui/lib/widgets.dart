@@ -194,6 +194,318 @@ class QStatusPill extends StatelessWidget {
   }
 }
 
+enum QAlertTone { warning, danger, info }
+
+({Color accent, Color softBg}) _resolveAlertToneColors(
+  QlinkPalette p,
+  QAlertTone tone,
+) {
+  switch (tone) {
+    case QAlertTone.warning:
+      return (accent: p.warning, softBg: p.warningSoft);
+    case QAlertTone.danger:
+      return (accent: p.danger, softBg: p.dangerSoft);
+    case QAlertTone.info:
+      return (accent: p.brand, softBg: p.brandSoft);
+  }
+}
+
+/// Reusable warning / danger / info alert banner box used across host
+/// permissions, host/connect errors, warning dialogs, and remote overlays.
+class QAlertBanner extends StatelessWidget {
+  final QAlertTone tone;
+  final IconData? icon;
+  final String? title;
+  final String? message;
+  final Widget? body;
+  final List<Widget> actions;
+  final Widget? fullWidthAction;
+  final WrapAlignment actionsAlignment;
+  final bool darkSurface;
+  final bool selectable;
+  final EdgeInsetsGeometry? margin;
+  final EdgeInsetsGeometry padding;
+  final double borderRadius;
+
+  const QAlertBanner({
+    super.key,
+    this.tone = QAlertTone.warning,
+    this.icon,
+    this.title,
+    this.message,
+    this.body,
+    this.actions = const [],
+    this.fullWidthAction,
+    this.actionsAlignment = WrapAlignment.start,
+    this.darkSurface = false,
+    this.selectable = false,
+    this.margin,
+    this.padding = const EdgeInsets.all(12),
+    this.borderRadius = 11,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = QlinkPalette.of(context);
+    final Color accent;
+    final Color bg;
+    final Color border;
+    final Color titleColor;
+    final Color messageColor;
+
+    if (darkSurface) {
+      switch (tone) {
+        case QAlertTone.warning:
+          accent = const Color(0xFFFBBF24);
+          bg = const Color(0xE60F172A);
+          border = const Color(0xFFFBBF24).withValues(alpha: 0.55);
+        case QAlertTone.danger:
+          accent = const Color(0xFFF87171);
+          bg = const Color(0xEB0F172A);
+          border = const Color(0xFFF87171).withValues(alpha: 0.65);
+        case QAlertTone.info:
+          accent = p.brand;
+          bg = const Color(0xE60F172A);
+          border = p.brand.withValues(alpha: 0.5);
+      }
+      titleColor = Colors.white;
+      messageColor = Colors.white.withValues(alpha: 0.82);
+    } else {
+      final resolved = _resolveAlertToneColors(p, tone);
+      accent = resolved.accent;
+      bg = resolved.softBg;
+      switch (tone) {
+        case QAlertTone.warning:
+          border = p.warning.withValues(alpha: 0.48);
+          titleColor = p.inkPrimary;
+          messageColor = title == null ? p.inkPrimary : p.inkSecondary;
+        case QAlertTone.danger:
+          border = p.danger.withValues(alpha: 0.45);
+          titleColor = p.danger;
+          messageColor = title == null ? p.danger : p.inkSecondary;
+        case QAlertTone.info:
+          border = p.brand.withValues(alpha: 0.28);
+          titleColor = p.inkPrimary;
+          messageColor = p.inkPrimary;
+      }
+    }
+
+    Widget buildText(String text, TextStyle style) {
+      return selectable
+          ? SelectableText(text, style: style)
+          : Text(text, style: style);
+    }
+
+    final hasMessage = message != null && message!.isNotEmpty;
+
+    return Container(
+      width: double.infinity,
+      margin: margin,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(borderRadius),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (title != null) ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: darkSurface ? 20 : 17, color: accent),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Text(
+                    title!,
+                    style: TextStyle(
+                      fontSize: darkSurface ? 14.5 : 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: titleColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (hasMessage) ...[
+              const SizedBox(height: 6),
+              buildText(
+                message!,
+                TextStyle(
+                  fontSize: darkSurface ? 12 : 11.5,
+                  height: 1.45,
+                  color: messageColor,
+                ),
+              ),
+            ],
+            if (body != null) ...[
+              const SizedBox(height: 6),
+              body!,
+            ],
+          ] else ...[
+            if (hasMessage)
+              if (icon != null)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(icon, size: 16, color: accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: buildText(
+                        message!,
+                        TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: tone == QAlertTone.danger
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          height: 1.45,
+                          color: messageColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                buildText(
+                  message!,
+                  TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: tone == QAlertTone.danger
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    height: 1.45,
+                    color: messageColor,
+                  ),
+                ),
+            if (body != null) ...[
+              if (hasMessage) const SizedBox(height: 6),
+              body!,
+            ],
+          ],
+          if (fullWidthAction != null) ...[
+            const SizedBox(height: 8),
+            SizedBox(width: double.infinity, child: fullWidthAction!),
+          ] else if (actions.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: actionsAlignment == WrapAlignment.end
+                  ? Alignment.centerRight
+                  : Alignment.centerLeft,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: actionsAlignment,
+                children: actions,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Reusable warning / confirmation dialog with consistent icon badge,
+/// optional highlighted [QAlertBanner] body, optional secondary hint, and actions.
+Future<bool> showQWarningDialog({
+  required BuildContext context,
+  required String title,
+  required String message,
+  required String confirmLabel,
+  String? cancelLabel,
+  String? hint,
+  QAlertTone tone = QAlertTone.warning,
+  IconData icon = Icons.warning_amber_rounded,
+  bool highlightBanner = false,
+  Color? confirmColor,
+}) async {
+  final p = QlinkPalette.of(context);
+  final s = context.l10n;
+  final resolved = _resolveAlertToneColors(p, tone);
+  final accent = resolved.accent;
+  final softBg = resolved.softBg;
+
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Row(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: softBg,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(icon, size: 19, color: accent),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (highlightBanner)
+              QAlertBanner(
+                tone: tone,
+                message: message,
+                borderRadius: 10,
+              )
+            else
+              Text(
+                message,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.45,
+                  color: p.inkPrimary,
+                ),
+              ),
+            if (hint != null && hint.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                hint,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: p.inkSecondary,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: Text(cancelLabel ?? s.btnCancel),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: confirmColor ?? accent,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
 class QSelectableCard extends StatelessWidget {
   final bool selected;
   final IconData icon;
@@ -548,26 +860,12 @@ class QLiveStrategyPanel extends StatelessWidget {
         ),
         if (fps == 0 || width < 0) ...[
           const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
+          QAlertBanner(
+            tone: QAlertTone.info,
+            icon: Icons.auto_awesome_rounded,
+            message: s.autoAbrHint,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: p.brandSoft,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: p.brand.withValues(alpha: 0.28)),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.auto_awesome_rounded, size: 15, color: p.brand),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    s.autoAbrHint,
-                    style: TextStyle(fontSize: 12, color: p.inkPrimary),
-                  ),
-                ),
-              ],
-            ),
+            borderRadius: 10,
           ),
         ],
       ],

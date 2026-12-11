@@ -5,6 +5,7 @@ import '../bridge.dart';
 import '../device_store.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
+import '../widgets.dart';
 
 /// Custom vector desktop computer icon with OS emblem inside the screen:
 /// - macOS: classic monitor + Apple silhouette
@@ -283,85 +284,18 @@ class QSignalBars extends StatelessWidget {
 Future<bool> showUnencryptedConnectionWarningDialog({
   required BuildContext context,
   required String deviceName,
-}) async {
+}) {
   final s = context.l10n;
-  final p = QlinkPalette.of(context);
-  final confirmed = await showDialog<bool>(
+  return showQWarningDialog(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: Row(
-        children: [
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: p.warningSoft,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(Icons.warning_amber_rounded, size: 19, color: p.warning),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              s.dialogPlaintextWarningTitle,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ],
-      ),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: p.warningSoft,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: p.warning.withValues(alpha: 0.45)),
-              ),
-              child: Text(
-                s.dialogPlaintextWarningBody(deviceName),
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.45,
-                  color: p.inkPrimary,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              s.dialogPlaintextWarningHint,
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.45,
-                color: p.inkSecondary,
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: Text(s.btnCancel),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: p.warning,
-            foregroundColor: Colors.white,
-          ),
-          onPressed: () => Navigator.of(ctx).pop(true),
-          child: Text(s.btnContinueConnect),
-        ),
-      ],
-    ),
+    tone: QAlertTone.warning,
+    icon: Icons.warning_amber_rounded,
+    title: s.dialogPlaintextWarningTitle,
+    message: s.dialogPlaintextWarningBody(deviceName),
+    hint: s.dialogPlaintextWarningHint,
+    highlightBanner: true,
+    confirmLabel: s.btnContinueConnect,
   );
-  return confirmed == true;
 }
 
 /// Streamlined, 3-state Remote Device Card:
@@ -695,15 +629,14 @@ class RemoteDeviceCard extends StatelessWidget {
               //    - Online · Auth Failed: amber status + exact failure reason
               //    - Offline / Unknown: clean status pill
               if (isAuthFailed)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: p.warningSoft,
-                    borderRadius: BorderRadius.circular(9),
-                    border: Border.all(color: p.warning.withValues(alpha: 0.45)),
+                QAlertBanner(
+                  tone: QAlertTone.warning,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
                   ),
-                  child: Row(
+                  borderRadius: 9,
+                  body: Row(
                     children: [
                       Icon(Icons.gpp_maybe_rounded, size: 15, color: p.warning),
                       const SizedBox(width: 6),
@@ -1234,27 +1167,14 @@ Future<AddConnectDialogResult?> showAddOrConnectDeviceDialog({
                       ),
                       const SizedBox(height: 10),
                     ] else if (qlErrMsg != null) ...[
-                      Container(
-                        width: double.infinity,
+                      QAlertBanner(
+                        tone: QAlertTone.danger,
+                        message: qlErrMsg!,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
                           vertical: 8,
                         ),
-                        decoration: BoxDecoration(
-                          color: p.dangerSoft,
-                          borderRadius: BorderRadius.circular(9),
-                          border: Border.all(
-                            color: p.danger.withValues(alpha: 0.4),
-                          ),
-                        ),
-                        child: Text(
-                          qlErrMsg!,
-                          style: TextStyle(
-                            fontSize: 11.8,
-                            fontWeight: FontWeight.w600,
-                            color: p.danger,
-                          ),
-                        ),
+                        borderRadius: 9,
                       ),
                       const SizedBox(height: 10),
                     ],

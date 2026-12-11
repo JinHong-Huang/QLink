@@ -1736,6 +1736,282 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'仍然连接'**
   String get btnContinueConnect;
+
+  /// No description provided for @dialogAntiFraudTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'谨防诈骗'**
+  String get dialogAntiFraudTitle;
+
+  /// No description provided for @dialogAntiFraudBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'QLink 没有跟任何机构、政府等合作，骗子会引导你交出设备的控制权，从而导致数据、财产等损失。'**
+  String get dialogAntiFraudBody;
+
+  /// No description provided for @btnConfirmStartHost.
+  ///
+  /// In zh, this message translates to:
+  /// **'已知晓，继续启动'**
+  String get btnConfirmStartHost;
+
+  /// No description provided for @permMacScreenTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'需要开启 macOS 屏幕录制权限才能被远程观看'**
+  String get permMacScreenTitle;
+
+  /// No description provided for @permMacAccessTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'需要开启 macOS 辅助功能权限以支持远程键鼠控制'**
+  String get permMacAccessTitle;
+
+  /// No description provided for @permMacBothDetail.
+  ///
+  /// In zh, this message translates to:
+  /// **'请在「系统设置 → 隐私与安全性」中开启「录屏与系统录音」和「辅助功能」；若刚刚重新编译过应用，请先删掉旧的 qlink_ui 条目再重新勾选并重启。'**
+  String get permMacBothDetail;
+
+  /// No description provided for @permMacScreenDetail.
+  ///
+  /// In zh, this message translates to:
+  /// **'请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中开启授权；若刚刚重新编译过应用，请先删掉旧的 qlink_ui 条目再重新勾选并重启。'**
+  String get permMacScreenDetail;
+
+  /// No description provided for @permMacAccessDetail.
+  ///
+  /// In zh, this message translates to:
+  /// **'请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 qlink_ui 控制电脑，否则远端无法点击或输入按键。'**
+  String get permMacAccessDetail;
+
+  /// No description provided for @btnOpenScreenPermission.
+  ///
+  /// In zh, this message translates to:
+  /// **'前往开启录屏权限'**
+  String get btnOpenScreenPermission;
+
+  /// No description provided for @btnOpenAccessPermission.
+  ///
+  /// In zh, this message translates to:
+  /// **'前往开启辅助功能'**
+  String get btnOpenAccessPermission;
+
+  /// No description provided for @btnRecheckPermissions.
+  ///
+  /// In zh, this message translates to:
+  /// **'重新检测'**
+  String get btnRecheckPermissions;
+
+  /// No description provided for @logDialogTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'运行与诊断日志'**
+  String get logDialogTitle;
+
+  /// No description provided for @logFilterErrorsOnly.
+  ///
+  /// In zh, this message translates to:
+  /// **'仅看错误'**
+  String get logFilterErrorsOnly;
+
+  /// No description provided for @logTooltipReload.
+  ///
+  /// In zh, this message translates to:
+  /// **'从本地日志刷新'**
+  String get logTooltipReload;
+
+  /// No description provided for @logEmptyHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无匹配日志。若远程桌面发生连接失败或解码异常，将在此保留完整原因供复制排查。'**
+  String get logEmptyHint;
+
+  /// No description provided for @btnClearLogs.
+  ///
+  /// In zh, this message translates to:
+  /// **'清空'**
+  String get btnClearLogs;
+
+  /// No description provided for @btnCopyLogs.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制日志'**
+  String get btnCopyLogs;
+
+  /// No description provided for @toastLogsCopied.
+  ///
+  /// In zh, this message translates to:
+  /// **'已复制诊断日志到剪贴板'**
+  String get toastLogsCopied;
+
+  /// No description provided for @btnSidebarLogs.
+  ///
+  /// In zh, this message translates to:
+  /// **'运行日志'**
+  String get btnSidebarLogs;
+
+  /// No description provided for @btnSidebarLogsCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'运行日志 ({count})'**
+  String btnSidebarLogsCount(int count);
+
+  /// No description provided for @btnSettingsViewLogs.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看 / 复制诊断日志'**
+  String get btnSettingsViewLogs;
+
+  /// No description provided for @btnSettingsViewLogsErrors.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看 / 复制诊断日志（{count} 条错误）'**
+  String btnSettingsViewLogsErrors(int count);
+
+  /// No description provided for @btnViewCopyLogs.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看/复制日志'**
+  String get btnViewCopyLogs;
+
+  /// No description provided for @tooltipViewCopyLogs.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看/复制诊断日志'**
+  String get tooltipViewCopyLogs;
+
+  /// No description provided for @remoteStartFailedTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法启动远程控制会话'**
+  String get remoteStartFailedTitle;
+
+  /// No description provided for @remoteStartingWindow.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在启动自绘远程控制窗口...'**
+  String get remoteStartingWindow;
+
+  /// No description provided for @btnCloseWindow.
+  ///
+  /// In zh, this message translates to:
+  /// **'关闭窗口'**
+  String get btnCloseWindow;
+
+  /// No description provided for @btnRetry.
+  ///
+  /// In zh, this message translates to:
+  /// **'重试'**
+  String get btnRetry;
+
+  /// No description provided for @remoteFrameErrorTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法获取远端画面'**
+  String get remoteFrameErrorTitle;
+
+  /// No description provided for @remoteFrameErrorDefaultHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'请检查被控端录屏权限、显示器状态或网络连接后重试。'**
+  String get remoteFrameErrorDefaultHint;
+
+  /// No description provided for @btnCopyReason.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制原因'**
+  String get btnCopyReason;
+
+  /// No description provided for @toastReasonCopied.
+  ///
+  /// In zh, this message translates to:
+  /// **'已复制错误原因与日志'**
+  String get toastReasonCopied;
+
+  /// No description provided for @btnViewLogs.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看日志'**
+  String get btnViewLogs;
+
+  /// No description provided for @btnCloseReturn.
+  ///
+  /// In zh, this message translates to:
+  /// **'关闭返回'**
+  String get btnCloseReturn;
+
+  /// No description provided for @btnReconnect.
+  ///
+  /// In zh, this message translates to:
+  /// **'重新连接'**
+  String get btnReconnect;
+
+  /// No description provided for @btnRefreshRetry.
+  ///
+  /// In zh, this message translates to:
+  /// **'刷新重试'**
+  String get btnRefreshRetry;
+
+  /// No description provided for @hudInput.
+  ///
+  /// In zh, this message translates to:
+  /// **'键鼠'**
+  String get hudInput;
+
+  /// No description provided for @hudFit.
+  ///
+  /// In zh, this message translates to:
+  /// **'适应'**
+  String get hudFit;
+
+  /// No description provided for @hudNativeScale.
+  ///
+  /// In zh, this message translates to:
+  /// **'1:1'**
+  String get hudNativeScale;
+
+  /// No description provided for @hudStrategy.
+  ///
+  /// In zh, this message translates to:
+  /// **'调策略'**
+  String get hudStrategy;
+
+  /// No description provided for @hudFullscreen.
+  ///
+  /// In zh, this message translates to:
+  /// **'全屏'**
+  String get hudFullscreen;
+
+  /// No description provided for @tooltipHideHud.
+  ///
+  /// In zh, this message translates to:
+  /// **'收起控制栏'**
+  String get tooltipHideHud;
+
+  /// No description provided for @tooltipShowHud.
+  ///
+  /// In zh, this message translates to:
+  /// **'显示控制栏'**
+  String get tooltipShowHud;
+
+  /// No description provided for @remoteWaitTimeoutTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'已连接，但尚未收到视频画面'**
+  String get remoteWaitTimeoutTitle;
+
+  /// No description provided for @remoteWaitTimeoutHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'若被控端为 macOS，请检查其「系统设置 → 隐私与安全性 → 录屏与系统录音」是否已授权并重启；或确认被控端未处于锁屏状态。'**
+  String get remoteWaitTimeoutHint;
+
+  /// No description provided for @btnRequestFrameAgain.
+  ///
+  /// In zh, this message translates to:
+  /// **'重新请求画面'**
+  String get btnRequestFrameAgain;
 }
 
 class _AppLocalizationsDelegate

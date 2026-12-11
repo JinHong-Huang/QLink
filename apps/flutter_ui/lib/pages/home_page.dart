@@ -234,65 +234,56 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _confirmRevokeCodes(BuildContext context) async {
     final s = context.l10n;
-    final p = QlinkPalette.of(context);
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showQWarningDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(Icons.link_off_rounded, color: p.warning, size: 22),
-            const SizedBox(width: 8),
-            Expanded(child: Text(s.revokeCodesTitle)),
-          ],
-        ),
-        content: Text(s.revokeCodesDesc),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(s.btnCancel),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: p.warning),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(s.btnRevokeCodes),
-          ),
-        ],
-      ),
+      tone: QAlertTone.warning,
+      icon: Icons.link_off_rounded,
+      title: s.revokeCodesTitle,
+      message: s.revokeCodesDesc,
+      confirmLabel: s.btnRevokeCodes,
     );
-    if (confirmed == true) {
+    if (confirmed && mounted) {
       widget.onRevokeQuickCodes();
     }
   }
 
   Future<void> _confirmResetCert(BuildContext context) async {
     final s = context.l10n;
-    final p = QlinkPalette.of(context);
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showQWarningDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(Icons.warning_amber_rounded, color: p.danger, size: 22),
-            const SizedBox(width: 8),
-            Expanded(child: Text(s.resetCertTitle)),
-          ],
-        ),
-        content: Text(s.resetCertDesc),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(s.btnCancel),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: p.danger),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(s.btnResetCert),
-          ),
-        ],
-      ),
+      tone: QAlertTone.danger,
+      icon: Icons.warning_amber_rounded,
+      title: s.resetCertTitle,
+      message: s.resetCertDesc,
+      confirmLabel: s.btnResetCert,
     );
-    if (confirmed == true) {
+    if (confirmed && mounted) {
       widget.onResetHostCert();
+    }
+  }
+
+  Future<void> _confirmAndStartHost(
+    BuildContext context, {
+    bool freePort = false,
+  }) async {
+    final p = QlinkPalette.of(context);
+    final s = context.l10n;
+    final confirmed = await showQWarningDialog(
+      context: context,
+      tone: QAlertTone.danger,
+      icon: Icons.warning_amber_rounded,
+      title: s.dialogAntiFraudTitle,
+      message: s.dialogAntiFraudBody,
+      highlightBanner: true,
+      confirmLabel: s.btnConfirmStartHost,
+      confirmColor: p.brand,
+    );
+    if (confirmed && mounted) {
+      if (freePort) {
+        widget.onStartHostFreePort();
+      } else {
+        widget.onToggleHostRunning();
+      }
     }
   }
 
@@ -301,25 +292,59 @@ class _HomePageState extends State<HomePage> {
     final p = QlinkPalette.of(context);
     final s = context.l10n;
 
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                QPageHeader(
-                  title: s.homeHostTitle,
-                  subtitle: s.homeHostSubtitle,
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      floatingActionButton: FloatingActionButton.extended(
+        key: const ValueKey('fab_toggle_host'),
+        backgroundColor: widget.hostRunning ? p.danger : p.brand,
+        foregroundColor: Colors.white,
+        onPressed: widget.hostStarting
+            ? null
+            : (widget.hostRunning
+                ? widget.onToggleHostRunning
+                : () => _confirmAndStartHost(context)),
+        icon: widget.hostStarting
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
                 ),
-                _buildHostCard(context, p),
-              ],
+              )
+            : Icon(
+                widget.hostRunning
+                    ? Icons.stop_circle_outlined
+                    : Icons.play_circle_outline_rounded,
+                size: 20,
+              ),
+        label: Text(
+          widget.hostStarting
+              ? s.hostStarting
+              : (widget.hostRunning ? s.btnStopHost : s.btnStartHost),
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(24, 24, 24, 96),
+        children: [
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  QPageHeader(
+                    title: s.homeHostTitle,
+                    subtitle: s.homeHostSubtitle,
+                  ),
+                  _buildHostCard(context, p),
+                ],
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -367,57 +392,27 @@ class _HomePageState extends State<HomePage> {
 
           if (widget.hostError != null && widget.hostError!.isNotEmpty) ...[
             const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
+            QAlertBanner(
+              tone: QAlertTone.danger,
+              icon: Icons.error_outline_rounded,
+              message: widget.hostError!,
               padding: const EdgeInsets.all(11),
-              decoration: BoxDecoration(
-                color: p.dangerSoft,
-                borderRadius: BorderRadius.circular(11),
-                border: Border.all(color: p.danger.withValues(alpha: 0.45)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(Icons.error_outline_rounded, size: 16, color: p.danger),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          widget.hostError!,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: p.danger,
-                            height: 1.35,
-                          ),
-                        ),
+              fullWidthAction: widget.hostPortInUse
+                  ? FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        minimumSize: Size.zero,
                       ),
-                    ],
-                  ),
-                  if (widget.hostPortInUse) ...[
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.tonalIcon(
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 7),
-                          minimumSize: Size.zero,
-                        ),
-                        onPressed: widget.hostStarting
-                            ? null
-                            : widget.onStartHostFreePort,
-                        icon: const Icon(Icons.auto_fix_high_rounded, size: 15),
-                        label: Text(
-                          s.btnRetryFreePort,
-                          style: const TextStyle(fontSize: 12),
-                        ),
+                      onPressed: widget.hostStarting
+                          ? null
+                          : () => _confirmAndStartHost(context, freePort: true),
+                      icon: const Icon(Icons.auto_fix_high_rounded, size: 15),
+                      label: Text(
+                        s.btnRetryFreePort,
+                        style: const TextStyle(fontSize: 12),
                       ),
-                    ),
-                  ],
-                ],
-              ),
+                    )
+                  : null,
             ),
           ],
 
@@ -426,7 +421,7 @@ class _HomePageState extends State<HomePage> {
               widget.macScreenRecordingMissing ||
               widget.macAccessibilityMissing) ...[
             const SizedBox(height: 12),
-            _buildPermissionGuidanceBanner(p),
+            _buildPermissionGuidanceBanner(),
           ],
 
           const SizedBox(height: 16),
@@ -603,36 +598,6 @@ class _HomePageState extends State<HomePage> {
           ),
 
           const SizedBox(height: 14),
-          SizedBox(
-            width: double.infinity,
-            child: widget.hostStarting
-                ? FilledButton.icon(
-                    onPressed: null,
-                    icon: const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    label: Text(s.hostStarting),
-                  )
-                : (widget.hostRunning
-                    ? FilledButton.icon(
-                        style: FilledButton.styleFrom(backgroundColor: p.danger),
-                        onPressed: widget.onToggleHostRunning,
-                        icon: const Icon(Icons.stop_circle_outlined, size: 17),
-                        label: Text(s.btnStopHost),
-                      )
-                    : FilledButton.icon(
-                        onPressed: widget.onToggleHostRunning,
-                        icon: const Icon(
-                          Icons.play_circle_outline_rounded,
-                          size: 17,
-                        ),
-                        label: Text(s.btnStartHost),
-                      )),
-          ),
-
-          const SizedBox(height: 12),
           // Collapsible Permissions, UDP Port, Revoke Codes & Cert Reset
           InkWell(
             onTap: () => setState(() => _showHostPerms = !_showHostPerms),
@@ -789,7 +754,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildPermissionGuidanceBanner(QlinkPalette p) {
+  Widget _buildPermissionGuidanceBanner() {
+    final s = context.l10n;
     final hasCaptureErr =
         widget.hostCaptureAlert != null && widget.hostCaptureAlert!.isNotEmpty;
     final needScreen = hasCaptureErr || widget.macScreenRecordingMissing;
@@ -799,109 +765,77 @@ class _HomePageState extends State<HomePage> {
     if (hasCaptureErr) {
       title = widget.hostCaptureAlert!;
     } else if (needScreen) {
-      title = '需要开启 macOS 屏幕录制权限才能被远程观看';
+      title = s.permMacScreenTitle;
     } else {
-      title = '需要开启 macOS 辅助功能权限以支持远程键鼠控制';
+      title = s.permMacAccessTitle;
     }
 
     final String detail;
     if (widget.hostCaptureHint != null && widget.hostCaptureHint!.isNotEmpty) {
       detail = widget.hostCaptureHint!;
     } else if (needScreen && needAccess) {
-      detail =
-          '请在「系统设置 → 隐私与安全性」中开启「录屏与系统录音」和「辅助功能」；若刚刚重新编译过应用，请先删掉旧的 qlink_ui 条目再重新勾选并重启。';
+      detail = s.permMacBothDetail;
     } else if (needScreen) {
-      detail =
-          '请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中开启授权；若刚刚重新编译过应用，请先删除旧的 qlink_ui 条目再重新勾选并重启。';
+      detail = s.permMacScreenDetail;
     } else {
-      detail = '请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 qlink_ui 控制电脑，否则远端无法点击或输入按键。';
+      detail = s.permMacAccessDetail;
     }
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: p.warningSoft,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: p.warning.withValues(alpha: 0.48)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.shield_outlined, size: 17, color: p.warning),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: p.inkPrimary,
-                  ),
-                ),
+    return QAlertBanner(
+      tone: QAlertTone.warning,
+      icon: Icons.shield_outlined,
+      title: title,
+      message: detail,
+      actions: [
+        if (needScreen && widget.onOpenScreenRecordingSettings != null)
+          FilledButton.tonalIcon(
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 6,
               ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            detail,
-            style: TextStyle(
-              fontSize: 11.5,
-              height: 1.4,
-              color: p.inkSecondary,
+              minimumSize: Size.zero,
+            ),
+            onPressed: widget.onOpenScreenRecordingSettings,
+            icon: const Icon(Icons.desktop_windows_outlined, size: 15),
+            label: Text(
+              s.btnOpenScreenPermission,
+              style: const TextStyle(fontSize: 11.5),
             ),
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              if (needScreen && widget.onOpenScreenRecordingSettings != null)
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    minimumSize: Size.zero,
-                  ),
-                  onPressed: widget.onOpenScreenRecordingSettings,
-                  icon: const Icon(Icons.desktop_windows_outlined, size: 15),
-                  label: const Text('前往开启录屏权限', style: TextStyle(fontSize: 11.5)),
-                ),
-              if (needAccess && widget.onOpenAccessibilitySettings != null)
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    minimumSize: Size.zero,
-                  ),
-                  onPressed: widget.onOpenAccessibilitySettings,
-                  icon: const Icon(Icons.accessibility_new_rounded, size: 15),
-                  label: const Text('前往开启辅助功能', style: TextStyle(fontSize: 11.5)),
-                ),
-              if (widget.onRecheckPermissions != null)
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 6,
-                    ),
-                    minimumSize: Size.zero,
-                  ),
-                  onPressed: widget.onRecheckPermissions,
-                  icon: const Icon(Icons.refresh_rounded, size: 15),
-                  label: const Text('重新检测', style: TextStyle(fontSize: 11.5)),
-                ),
-            ],
+        if (needAccess && widget.onOpenAccessibilitySettings != null)
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 6,
+              ),
+              minimumSize: Size.zero,
+            ),
+            onPressed: widget.onOpenAccessibilitySettings,
+            icon: const Icon(Icons.accessibility_new_rounded, size: 15),
+            label: Text(
+              s.btnOpenAccessPermission,
+              style: const TextStyle(fontSize: 11.5),
+            ),
           ),
-        ],
-      ),
+        if (widget.onRecheckPermissions != null)
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 6,
+              ),
+              minimumSize: Size.zero,
+            ),
+            onPressed: widget.onRecheckPermissions,
+            icon: const Icon(Icons.refresh_rounded, size: 15),
+            label: Text(
+              s.btnRecheckPermissions,
+              style: const TextStyle(fontSize: 11.5),
+            ),
+          ),
+      ],
     );
   }
 

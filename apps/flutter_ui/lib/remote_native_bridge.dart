@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'app_logger.dart';
 import 'bridge.dart';
 
 /// Abstract remote control session interface so `RemoteDesktopPage` can run against
@@ -18,6 +19,7 @@ abstract class RemoteControlSession {
   ValueListenable<String> get codecLabel;
   ValueListenable<bool> get connected;
   ValueListenable<String?> get errorMessage;
+  ValueListenable<String?> get closeReason;
   ValueListenable<bool> get closed;
 
   void sendMouseMove(int x, int y, {bool relative = true});
@@ -317,6 +319,8 @@ class NativeRemoteSession implements RemoteControlSession {
   @override
   final ValueNotifier<String?> errorMessage = ValueNotifier(null);
   @override
+  final ValueNotifier<String?> closeReason = ValueNotifier(null);
+  @override
   final ValueNotifier<bool> closed = ValueNotifier(false);
 
   StreamSubscription<dynamic>? _sub;
@@ -338,23 +342,40 @@ class NativeRemoteSession implements RemoteControlSession {
     if (evHandle != null && evHandle != handle) return;
     final type = raw['type']?.toString() ?? '';
     switch (type) {
+      case 'log':
+        final lvlRaw = (raw['level']?.toString() ?? 'info').toLowerCase();
+        final lvl = switch (lvlRaw) {
+          'error' => AppLogLevel.error,
+          'warn' => AppLogLevel.warn,
+          _ => AppLogLevel.info,
+        };
+        final msg = raw['message']?.toString() ?? '';
+        AppLogStore.instance.log('native', msg, level: lvl);
       case 'connected':
         connected.value = true;
         final payload = raw['payload']?.toString() ?? '';
         final meta = PeerMetadata.tryParse(payload);
         if (meta != null) {
           _peerMeta.value = meta;
+          AppLogStore.instance.info(
+            'remote',
+            '已连接 ${meta.hostname} (${meta.osType}/${meta.osArch}) · ${meta.linkType.name} · ${meta.rttMs?.toStringAsFixed(1) ?? '-'}ms',
+          );
         }
       case 'video_size':
         final w = (raw['width'] as num?)?.toDouble() ?? 0;
         final h = (raw['height'] as num?)?.toDouble() ?? 0;
+        final lbl = raw['codecLabel']?.toString() ?? '';
         if (w > 0 && h > 0) {
           videoSize.value = Size(w, h);
           if (errorMessage.value != null) {
             errorMessage.value = null;
           }
+          AppLogStore.instance.info(
+            'decoder',
+            '画面格式 ${w.round()}x${h.round()}${lbl.isNotEmpty ? ' ($lbl)' : ''}',
+          );
         }
-        final lbl = raw['codecLabel']?.toString() ?? '';
         if (lbl.isNotEmpty) {
           codecLabel.value = lbl;
         }
@@ -374,9 +395,25 @@ class NativeRemoteSession implements RemoteControlSession {
           }
         }
       case 'error':
-        final msg = raw['message']?.toString() ?? '';
-        errorMessage.value = msg.trim().isEmpty ? null : msg;
+        final msg = raw['message']?.toString().trim() ?? '';
+        if (msg.isNotEmpty) {
+          AppLogStore.instance.error('remote', msg);
+        }
+        errorMessage.value = msg.isEmpty ? null : msg;
       case 'closed':
+        final reason = raw['reason']?.toString().trim() ?? '';
+        closeReason.value = reason;
+        if (reason == 'user_stopped') {
+          AppLogStore.instance.info('remote', '用户主动停止远程控制会话');
+        } else {
+          final msg = reason.isEmpty
+              ? '远端连接已意外断开（无额外说明）'
+              : '远端连接已断开：$reason';
+          AppLogStore.instance.error('remote', msg);
+          if (errorMessage.value == null || errorMessage.value!.trim().isEmpty) {
+            errorMessage.value = msg;
+          }
+        }
         closed.value = true;
     }
   }

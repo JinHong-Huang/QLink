@@ -1,7 +1,9 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qlink_ui/app_logger.dart';
 import 'package:qlink_ui/bridge.dart';
 import 'package:qlink_ui/device_store.dart';
 import 'package:qlink_ui/l10n/l10n.dart';
@@ -1130,6 +1132,7 @@ void main() {
         ),
       );
 
+      expect(find.byType(QAlertBanner), findsOneWidget);
       expect(find.text('被控端 macOS 录屏权限被系统拒绝（TCC）'), findsOneWidget);
       expect(find.text('请先删除旧的 qlink_ui 条目再重新勾选'), findsOneWidget);
       await tester.tap(find.text('前往开启录屏权限'));
@@ -1139,6 +1142,106 @@ void main() {
       await tester.tap(find.text('重新检测'));
       await tester.pump();
       expect(recheckCalls, 1);
+    },
+  );
+
+  testWidgets(
+    'HomePage shows bottom-right FAB to start/stop host and anti-fraud dialog before starting',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      var toggleCalls = 0;
+      Future<void> pumpHome(bool running) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: kZhCnLocale,
+            localizationsDelegates: qlinkLocalizationsDelegates,
+            supportedLocales: qlinkSupportedLocales,
+            localeResolutionCallback: resolveQlinkLocale,
+            theme: buildQlinkTheme(Brightness.light),
+            home: HomePage(
+              hostConfig: HostConfig(),
+              hostInfo: LocalAgentInfo(
+                deviceId: '111-222-333',
+                hostname: 'macmini',
+                osType: 'macos',
+              ),
+              hostRunning: running,
+              onIssueQuickCode: (_) async => null,
+              onRevokeQuickCodes: () {},
+              onResetHostCert: () {},
+              onToggleHostRunning: () => toggleCalls++,
+              onStartHostFreePort: () {},
+              onHostPortChanged: (_) {},
+              onHostConfigChanged: (_) {},
+            ),
+          ),
+        );
+      }
+
+      await pumpHome(false);
+      expect(find.byKey(const ValueKey('fab_toggle_host')), findsOneWidget);
+      expect(find.text('启动本机被控'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('fab_toggle_host')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(QAlertBanner), findsOneWidget);
+      expect(find.text('谨防诈骗'), findsOneWidget);
+      expect(
+        find.textContaining('没有跟任何机构、政府等合作'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(toggleCalls, 0);
+
+      await tester.tap(find.byKey(const ValueKey('fab_toggle_host')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('已知晓，继续启动'));
+      await tester.pumpAndSettle();
+      expect(toggleCalls, 1);
+
+      await pumpHome(true);
+      expect(find.text('停止被控服务'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('fab_toggle_host')));
+      await tester.pump();
+      expect(find.text('谨防诈骗'), findsNothing);
+      expect(toggleCalls, 2);
+
+      // English locale renders translated l10n strings for FAB & anti-fraud dialog
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: kEnUsLocale,
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: qlinkSupportedLocales,
+          localeResolutionCallback: resolveQlinkLocale,
+          theme: buildQlinkTheme(Brightness.light),
+          home: HomePage(
+            hostConfig: HostConfig(),
+            hostInfo: LocalAgentInfo(
+              deviceId: '111-222-333',
+              hostname: 'macmini',
+              osType: 'macos',
+            ),
+            hostRunning: false,
+            onIssueQuickCode: (_) async => null,
+            onRevokeQuickCodes: () {},
+            onResetHostCert: () {},
+            onToggleHostRunning: () {},
+            onStartHostFreePort: () {},
+            onHostPortChanged: (_) {},
+            onHostConfigChanged: (_) {},
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('fab_toggle_host')));
+      await tester.pumpAndSettle();
+      expect(find.text('Beware of Scams'), findsOneWidget);
+      expect(find.text('I Understand, Start Host'), findsOneWidget);
     },
   );
 
@@ -1232,5 +1335,122 @@ void main() {
     expect(localeToSlug(kZhCnLocale), 'zh_CN');
     expect(parseLocaleSlug('zh_CN'), kZhCnLocale);
     expect(parseLocaleSlug('en'), const Locale('en'));
+  });
+
+  testWidgets('AppLogStore records entries and showAppLogDialog renders & copies report', (tester) async {
+    AppLogStore.instance.clear();
+    AppLogStore.instance.info('remote', 'Connecting to linux-host');
+    AppLogStore.instance.error('decoder', 'VideoToolbox H.264 status=-12909');
+
+    expect(AppLogStore.instance.entries.value.length, 2);
+    expect(AppLogStore.instance.errorCount.value, 1);
+    final exported = AppLogStore.instance.exportText();
+    expect(exported, contains('Connecting to linux-host'));
+    expect(exported, contains('VideoToolbox H.264 status=-12909'));
+
+    String? copiedText;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData' && call.arguments is Map) {
+          copiedText = (call.arguments as Map)['text']?.toString();
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildQlinkTheme(Brightness.light),
+        locale: kZhCnLocale,
+        localizationsDelegates: qlinkLocalizationsDelegates,
+        supportedLocales: qlinkSupportedLocales,
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showAppLogDialog(ctx),
+                child: const Text('打开日志'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开日志'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('运行与诊断日志'), findsOneWidget);
+    expect(find.textContaining('VideoToolbox H.264 status=-12909'), findsOneWidget);
+    expect(find.text('复制日志'), findsOneWidget);
+
+    await tester.tap(find.text('复制日志'));
+    await tester.pump();
+    expect(copiedText, contains('VideoToolbox H.264 status=-12909'));
+  });
+
+  test('DeviceStore keeps card order stable after remote desktop connect', () {
+    final dir = Directory.systemTemp.createTempSync('qlink_order_test_');
+    try {
+      final store = DeviceStore(customPath: '${dir.path}/devices.json');
+      store.addOrUpdateManual(
+        RemoteDevice(
+          id: 'dev-a',
+          deviceId: '100-000-001',
+          hostname: 'alpha-host',
+          address: '192.168.1.10:21116',
+          onlineState: DeviceOnlineState.online,
+        ),
+      );
+      store.addOrUpdateManual(
+        RemoteDevice(
+          id: 'dev-b',
+          deviceId: '100-000-002',
+          hostname: 'beta-host',
+          address: '192.168.1.11:21116',
+          onlineState: DeviceOnlineState.online,
+        ),
+      );
+      store.addOrUpdateManual(
+        RemoteDevice(
+          id: 'dev-c',
+          deviceId: '100-000-003',
+          hostname: 'gamma-host',
+          address: '192.168.1.12:21116',
+          onlineState: DeviceOnlineState.unknown,
+        ),
+      );
+
+      final before = store.devices.map((d) => d.id).toList();
+      expect(before, ['dev-a', 'dev-b', 'dev-c']);
+
+      // Simulate connecting via remote desktop to the unknown/offline third device
+      // or the second device: existing card positions must not jump.
+      store.upsertConnected(
+        target: '100-000-002',
+        deviceId: '100-000-002',
+        hostname: 'beta-host',
+        rttMs: 1.5,
+      );
+      store.upsertConnected(
+        target: '100-000-003',
+        deviceId: '100-000-003',
+        hostname: 'gamma-host',
+        rttMs: 3.2,
+      );
+      expect(store.devices.map((d) => d.id).toList(), before);
+
+      // Even an explicit sort does not reorder by lastConnectedAt.
+      store.sort();
+      expect(store.devices.map((d) => d.id).toList(), before);
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
   });
 }

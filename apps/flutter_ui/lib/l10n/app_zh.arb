@@ -395,5 +395,65 @@
     }
   },
   "dialogPlaintextWarningHint": "建议仅在完全受信任的局域网内使用，或前往「编辑设备」切换为 QUIC 加密模式。确定要继续连接吗？",
-  "btnContinueConnect": "仍然连接"
+  "btnContinueConnect": "仍然连接",
+  "dialogAntiFraudTitle": "谨防诈骗",
+  "dialogAntiFraudBody": "QLink 没有跟任何机构、政府等合作，骗子会引导你交出设备的控制权，从而导致数据、财产等损失。",
+  "btnConfirmStartHost": "已知晓，继续启动",
+  "permMacScreenTitle": "需要开启 macOS 屏幕录制权限才能被远程观看",
+  "permMacAccessTitle": "需要开启 macOS 辅助功能权限以支持远程键鼠控制",
+  "permMacBothDetail": "请在「系统设置 → 隐私与安全性」中开启「录屏与系统录音」和「辅助功能」；若刚刚重新编译过应用，请先删掉旧的 qlink_ui 条目再重新勾选并重启。",
+  "permMacScreenDetail": "请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中开启授权；若刚刚重新编译过应用，请先删掉旧的 qlink_ui 条目再重新勾选并重启。",
+  "permMacAccessDetail": "请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 qlink_ui 控制电脑，否则远端无法点击或输入按键。",
+  "btnOpenScreenPermission": "前往开启录屏权限",
+  "btnOpenAccessPermission": "前往开启辅助功能",
+  "btnRecheckPermissions": "重新检测",
+  "logDialogTitle": "运行与诊断日志",
+  "logFilterErrorsOnly": "仅看错误",
+  "logTooltipReload": "从本地日志刷新",
+  "logEmptyHint": "暂无匹配日志。若远程桌面发生连接失败或解码异常，将在此保留完整原因供复制排查。",
+  "btnClearLogs": "清空",
+  "btnCopyLogs": "复制日志",
+  "toastLogsCopied": "已复制诊断日志到剪贴板",
+  "btnSidebarLogs": "运行日志",
+  "btnSidebarLogsCount": "运行日志 ({count})",
+  "@btnSidebarLogsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "btnSettingsViewLogs": "查看 / 复制诊断日志",
+  "btnSettingsViewLogsErrors": "查看 / 复制诊断日志（{count} 条错误）",
+  "@btnSettingsViewLogsErrors": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "btnViewCopyLogs": "查看/复制日志",
+  "tooltipViewCopyLogs": "查看/复制诊断日志",
+  "remoteStartFailedTitle": "无法启动远程控制会话",
+  "remoteStartingWindow": "正在启动自绘远程控制窗口...",
+  "btnCloseWindow": "关闭窗口",
+  "btnRetry": "重试",
+  "remoteFrameErrorTitle": "无法获取远端画面",
+  "remoteFrameErrorDefaultHint": "请检查被控端录屏权限、显示器状态或网络连接后重试。",
+  "btnCopyReason": "复制原因",
+  "toastReasonCopied": "已复制错误原因与日志",
+  "btnViewLogs": "查看日志",
+  "btnCloseReturn": "关闭返回",
+  "btnReconnect": "重新连接",
+  "btnRefreshRetry": "刷新重试",
+  "hudInput": "键鼠",
+  "hudFit": "适应",
+  "hudNativeScale": "1:1",
+  "hudStrategy": "调策略",
+  "hudFullscreen": "全屏",
+  "tooltipHideHud": "收起控制栏",
+  "tooltipShowHud": "显示控制栏",
+  "remoteWaitTimeoutTitle": "已连接，但尚未收到视频画面",
+  "remoteWaitTimeoutHint": "若被控端为 macOS，请检查其「系统设置 → 隐私与安全性 → 录屏与系统录音」是否已授权并重启；或确认被控端未处于锁屏状态。",
+  "btnRequestFrameAgain": "重新请求画面"
 }

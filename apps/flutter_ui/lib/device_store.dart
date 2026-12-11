@@ -294,12 +294,11 @@ class DeviceStore {
       final ao = stateRank(a.onlineState);
       final bo = stateRank(b.onlineState);
       if (ao != bo) return ao.compareTo(bo);
-      final at = a.lastConnectedAt?.millisecondsSinceEpoch ?? 0;
-      final bt = b.lastConnectedAt?.millisecondsSinceEpoch ?? 0;
-      if (at != bt) return bt.compareTo(at);
-      return a.displayTitle.toLowerCase().compareTo(
+      final titleCmp = a.displayTitle.toLowerCase().compareTo(
         b.displayTitle.toLowerCase(),
       );
+      if (titleCmp != 0) return titleCmp;
+      return a.id.compareTo(b.id);
     });
   }
 
@@ -336,6 +335,7 @@ class DeviceStore {
     String certFingerprint = '',
     String? accessSecret,
     bool markConnectedNow = true,
+    bool reorderExisting = false,
   }) {
     final effectiveAddr =
         remoteAddr.trim().isNotEmpty ? remoteAddr.trim() : target.trim();
@@ -383,7 +383,9 @@ class DeviceStore {
       existing.lastCheckedAt = now;
       if (markConnectedNow) existing.lastConnectedAt = now;
       existing.lastError = null;
-      sort();
+      if (reorderExisting) {
+        sort();
+      }
       save();
       return existing;
     }

@@ -553,7 +553,17 @@ async fn run_remote_session(
         let st = stats.clone();
         let cb = callbacks.clone();
         tokio::spawn(async move {
-            while let Ok(raw) = read_len_prefixed(&mut ctrl_recv, 64 * 1024).await {
+            let disconnect_reason;
+            loop {
+                let raw = match read_len_prefixed(&mut ctrl_recv, 64 * 1024).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let msg = format!("控制通道断开: {e:#}");
+                        cb.on_error(&msg);
+                        disconnect_reason = msg;
+                        break;
+                    }
+                };
                 if let Ok(msg) = serde_json::from_slice::<ControlMsg>(&raw) {
                     match msg {
                         ControlMsg::PresentStats {
@@ -636,18 +646,24 @@ async fn run_remote_session(
                         }
                         ControlMsg::Error { message } => {
                             cb.on_error(&message);
+                            disconnect_reason = message;
                             break;
                         }
                         _ => {}
                     }
                 }
             }
+            disconnect_reason
         })
     };
 
     let reason = tokio::select! {
         _ = stop_rx.changed() => "user_stopped".to_string(),
-        _ = stats_task => "remote_disconnected".to_string(),
+        res = stats_task => match res {
+            Ok(r) if !r.trim().is_empty() => r,
+            Ok(_) => "remote_disconnected".to_string(),
+            Err(e) => format!("remote_stats_task_error: {e}"),
+        },
     };
 
     *live_quic.write() = None;

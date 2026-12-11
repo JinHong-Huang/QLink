@@ -889,4 +889,155 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get btnContinueConnect => 'Connect Anyway';
+
+  @override
+  String get dialogAntiFraudTitle => 'Beware of Scams';
+
+  @override
+  String get dialogAntiFraudBody =>
+      'QLink does not partner with any organization or government agency. Scammers may trick you into handing over control of your device, leading to data or financial loss.';
+
+  @override
+  String get btnConfirmStartHost => 'I Understand, Start Host';
+
+  @override
+  String get permMacScreenTitle =>
+      'macOS Screen Recording permission is required to share your screen';
+
+  @override
+  String get permMacAccessTitle =>
+      'macOS Accessibility permission is required for remote keyboard and mouse control';
+
+  @override
+  String get permMacBothDetail =>
+      'Enable Screen & System Audio Recording and Accessibility under System Settings -> Privacy & Security. If you just rebuilt the app, remove the stale qlink_ui entry, re-enable it, and restart.';
+
+  @override
+  String get permMacScreenDetail =>
+      'Enable permission under System Settings -> Privacy & Security -> Screen & System Audio Recording. If you just rebuilt the app, remove the stale qlink_ui entry, re-enable it, and restart.';
+
+  @override
+  String get permMacAccessDetail =>
+      'Allow qlink_ui under System Settings -> Privacy & Security -> Accessibility so the remote controller can send clicks and keystrokes.';
+
+  @override
+  String get btnOpenScreenPermission => 'Open Screen Recording Settings';
+
+  @override
+  String get btnOpenAccessPermission => 'Open Accessibility Settings';
+
+  @override
+  String get btnRecheckPermissions => 'Re-check';
+
+  @override
+  String get logDialogTitle => 'Runtime & Diagnostic Logs';
+
+  @override
+  String get logFilterErrorsOnly => 'Errors Only';
+
+  @override
+  String get logTooltipReload => 'Reload from local log file';
+
+  @override
+  String get logEmptyHint =>
+      'No matching logs yet. Remote desktop connection failures or decoder warnings will appear here for easy copying.';
+
+  @override
+  String get btnClearLogs => 'Clear';
+
+  @override
+  String get btnCopyLogs => 'Copy Logs';
+
+  @override
+  String get toastLogsCopied => 'Diagnostic logs copied to clipboard';
+
+  @override
+  String get btnSidebarLogs => 'Logs';
+
+  @override
+  String btnSidebarLogsCount(int count) {
+    return 'Logs ($count)';
+  }
+
+  @override
+  String get btnSettingsViewLogs => 'View / Copy Diagnostic Logs';
+
+  @override
+  String btnSettingsViewLogsErrors(int count) {
+    return 'View / Copy Diagnostic Logs ($count errors)';
+  }
+
+  @override
+  String get btnViewCopyLogs => 'View / Copy Logs';
+
+  @override
+  String get tooltipViewCopyLogs => 'View / Copy Diagnostic Logs';
+
+  @override
+  String get remoteStartFailedTitle => 'Failed to Start Remote Session';
+
+  @override
+  String get remoteStartingWindow => 'Starting native remote control window...';
+
+  @override
+  String get btnCloseWindow => 'Close Window';
+
+  @override
+  String get btnRetry => 'Retry';
+
+  @override
+  String get remoteFrameErrorTitle => 'Unable to Receive Remote Video';
+
+  @override
+  String get remoteFrameErrorDefaultHint =>
+      'Check host screen recording permission, display status, or network connection and retry.';
+
+  @override
+  String get btnCopyReason => 'Copy Reason';
+
+  @override
+  String get toastReasonCopied => 'Error reason and logs copied';
+
+  @override
+  String get btnViewLogs => 'View Logs';
+
+  @override
+  String get btnCloseReturn => 'Close & Return';
+
+  @override
+  String get btnReconnect => 'Reconnect';
+
+  @override
+  String get btnRefreshRetry => 'Refresh & Retry';
+
+  @override
+  String get hudInput => 'Input';
+
+  @override
+  String get hudFit => 'Fit';
+
+  @override
+  String get hudNativeScale => '1:1';
+
+  @override
+  String get hudStrategy => 'Strategy';
+
+  @override
+  String get hudFullscreen => 'Fullscreen';
+
+  @override
+  String get tooltipHideHud => 'Hide Control Bar';
+
+  @override
+  String get tooltipShowHud => 'Show Control Bar';
+
+  @override
+  String get remoteWaitTimeoutTitle => 'Connected, but no video frames yet';
+
+  @override
+  String get remoteWaitTimeoutHint =>
+      'If the host is macOS, check System Settings -> Privacy & Security -> Screen & System Audio Recording and restart, or verify the host is not locked.';
+
+  @override
+  String get btnRequestFrameAgain => 'Request Frame Again';
 }

@@ -4,6 +4,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_logger.dart';
 import 'bridge.dart';
 import 'device_store.dart';
 import 'l10n/l10n.dart';
@@ -325,6 +326,17 @@ class QlinkWindowCoordinator {
             width: width,
             quality: quality,
           );
+        } else if (call.method == 'appendLog' && call.arguments is Map) {
+          final m = Map<String, dynamic>.from(call.arguments as Map);
+          final lvlRaw = (m['level'] ?? 'info').toString().toLowerCase();
+          final lvl = switch (lvlRaw) {
+            'error' => AppLogLevel.error,
+            'warn' => AppLogLevel.warn,
+            _ => AppLogLevel.info,
+          };
+          final src = (m['source'] ?? 'window').toString();
+          final msg = (m['message'] ?? '').toString();
+          AppLogStore.instance.log(src, msg, level: lvl, writeToDisk: false);
         }
         return null;
       });
@@ -575,6 +587,31 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
     }
   }
 
+  Future<void> _forwardLogToMain(
+    AppLogLevel level,
+    String source,
+    String message,
+  ) async {
+    final mainId = widget.payload.mainWindowId.trim();
+    if (mainId.isEmpty) return;
+    try {
+      await WindowController.fromWindowId(mainId).invokeMethod<void>(
+        'appendLog',
+        {
+          'level': switch (level) {
+            AppLogLevel.error => 'error',
+            AppLogLevel.warn => 'warn',
+            AppLogLevel.info => 'info',
+          },
+          'source': source,
+          'message': message,
+        },
+      );
+    } catch (_) {
+      // Main window unavailable
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = widget.payload;
@@ -606,6 +643,7 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
           payload: p,
           onPeerConnected: _notifyPeerConnected,
           onStateChanged: _notifyRemoteControlState,
+          onLog: _forwardLogToMain,
           autoConnect: widget.autoConnectOrLoad,
         ),
     };
@@ -637,6 +675,8 @@ class DeviceRemoteDesktopWindowPage extends StatefulWidget {
     int? width,
     int? quality,
   })? onStateChanged;
+  final void Function(AppLogLevel level, String source, String message)?
+      onLog;
   final bool autoConnect;
   final RemoteControlSession? overrideSession;
 
@@ -645,6 +685,7 @@ class DeviceRemoteDesktopWindowPage extends StatefulWidget {
     required this.payload,
     this.onPeerConnected,
     this.onStateChanged,
+    this.onLog,
     this.autoConnect = true,
     this.overrideSession,
   });
@@ -742,12 +783,22 @@ class _DeviceRemoteDesktopWindowPageState
     }
   }
 
+  void _recordLog(AppLogLevel level, String source, String message) {
+    AppLogStore.instance.log(source, message, level: level);
+    widget.onLog?.call(level, source, message);
+  }
+
   Future<void> _startSession() async {
     final p = widget.payload;
     final fp = p.certFingerprint.trim().isNotEmpty
         ? p.certFingerprint.trim()
         : p.device.certFingerprint.trim();
     final lanHintRaw = p.device.lanAddressHint?.trim() ?? '';
+    _recordLog(
+      AppLogLevel.info,
+      'window',
+      '正在连接 ${p.device.displayTitle} (target=${p.device.connectTarget}, plaintext=${p.device.preferPlaintext})',
+    );
     try {
       final session = await DesktopRemoteController.startRemoteControl(
         target: p.device.connectTarget,
@@ -770,10 +821,27 @@ class _DeviceRemoteDesktopWindowPageState
       });
     } catch (e) {
       final msg = e.toString();
+      _recordLog(AppLogLevel.error, 'window', '启动远程桌面会话失败: $msg');
       widget.onStateChanged?.call('error', error: msg);
       if (!mounted) return;
       setState(() => _startError = msg);
     }
+  }
+
+  Future<void> _reconnectSession() async {
+    final old = _session;
+    _detachListeners();
+    setState(() {
+      _session = null;
+      _startError = null;
+      _peerNotified = false;
+      _lastError = null;
+    });
+    if (old != null) {
+      await old.stop();
+    }
+    if (!mounted) return;
+    await _startSession();
   }
 
   Future<void> _closeWindow() async {
@@ -784,6 +852,7 @@ class _DeviceRemoteDesktopWindowPageState
   @override
   Widget build(BuildContext context) {
     final p = widget.payload;
+    final s = context.l10n;
     if (_session != null) {
       return RemoteDesktopPage(
         session: _session!,
@@ -796,6 +865,7 @@ class _DeviceRemoteDesktopWindowPageState
         onFirstFrame: () => widget.onStateChanged?.call('ready'),
         onToggleFullscreen: QlinkNativeWindow.toggleFullscreen,
         onCloseRequested: _closeWindow,
+        onReconnect: _reconnectSession,
       );
     }
     if (!widget.autoConnect) {
@@ -814,7 +884,7 @@ class _DeviceRemoteDesktopWindowPageState
         backgroundColor: const Color(0xFF090D16),
         body: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
+            constraints: const BoxConstraints(maxWidth: 460),
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: Column(
@@ -826,36 +896,42 @@ class _DeviceRemoteDesktopWindowPageState
                     size: 36,
                   ),
                   const SizedBox(height: 12),
-                  const Text(
-                    '无法启动远程控制会话',
-                    style: TextStyle(
+                  Text(
+                    s.remoteStartFailedTitle,
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Text(
+                  SelectableText(
                     _startError!,
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13),
                   ),
                   const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
                     children: [
+                      OutlinedButton.icon(
+                        onPressed: () => showAppLogDialog(context),
+                        icon: const Icon(Icons.article_outlined, size: 16),
+                        label: Text(s.btnViewCopyLogs),
+                      ),
                       TextButton(
                         onPressed: _closeWindow,
-                        child: const Text('关闭窗口'),
+                        child: Text(s.btnCloseWindow),
                       ),
-                      const SizedBox(width: 12),
                       FilledButton.icon(
                         onPressed: () {
                           setState(() => _startError = null);
                           _startSession();
                         },
                         icon: const Icon(Icons.refresh_rounded, size: 16),
-                        label: const Text('重试'),
+                        label: Text(s.btnRetry),
                       ),
                     ],
                   ),
@@ -866,21 +942,21 @@ class _DeviceRemoteDesktopWindowPageState
         ),
       );
     }
-    return const Scaffold(
+    return Scaffold(
       backgroundColor: Colors.black,
       body: Center(
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            SizedBox(
+            const SizedBox(
               width: 18,
               height: 18,
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
-            SizedBox(width: 12),
+            const SizedBox(width: 12),
             Text(
-              '正在启动自绘远程控制窗口...',
-              style: TextStyle(color: Colors.white, fontSize: 14),
+              s.remoteStartingWindow,
+              style: const TextStyle(color: Colors.white, fontSize: 14),
             ),
           ],
         ),
