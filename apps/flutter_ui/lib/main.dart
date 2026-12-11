@@ -31,6 +31,26 @@ Future<void> main(List<String> args) async {
       androidStorePath = '$dataDir/devices.json';
     }
   } else {
+    final linuxPayload = Platform.isLinux
+        ? ToolWindowPayload.tryParseLinuxWindowArgs(args)
+        : null;
+    if (linuxPayload != null) {
+      await QlinkNativeWindow.setSize(
+        linuxPayload.width,
+        linuxPayload.height,
+        center: true,
+      );
+      await QlinkNativeWindow.setTitle(linuxPayload.title);
+      runApp(
+        QlinkToolWindowApp(
+          payload: linuxPayload,
+          emitChildStdoutEvents: true,
+        ),
+      );
+      await QlinkNativeWindow.focus();
+      return;
+    }
+
     WindowController? currentWindow;
     ToolWindowPayload? toolPayload;
     try {

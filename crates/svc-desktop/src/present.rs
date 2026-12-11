@@ -1691,6 +1691,13 @@ pub fn classify_capture_error(raw: &str) -> (&'static str, String, String) {
             "请确认被控端已连接显示器且未处于锁屏休眠状态后重试。".to_string(),
         );
     }
+    if lower.contains("wayland_capture_failed") {
+        return (
+            "wayland_capture_failed",
+            "Linux Wayland 会话屏幕采集失败（XWayland 仅返回黑屏）".to_string(),
+            "请在 Linux 端允许系统「屏幕共享」授权弹窗，安装 gstreamer1.0-pipewire（GNOME/KDE）或 grim（Sway/Hyprland），或在系统登录界面切换为 Xorg (X11) 会话后重试。".to_string(),
+        );
+    }
     if lower.contains("grim")
         || lower.contains("x11")
         || lower.contains("wayland")
@@ -1970,16 +1977,18 @@ fn spawn_win_linux_h264_worker(
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<NativeCaptureCmd>();
     let (frame_tx, frame_rx) = mpsc::channel::<(u32, u32, EncodedFrameKind, Bytes)>(8);
     let last_error = Arc::new(parking_lot::Mutex::new(None));
+    let err_slot = last_error.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
 
     std::thread::Builder::new()
         .name("qlink-h264-capture".into())
         .spawn(move || {
-            // Create OS capturer (DXGI COM on Windows / X11-SHM on Linux) directly inside its owning thread!
+            // Create OS capturer (DXGI COM on Windows / X11-SHM or Wayland on Linux) directly inside its owning thread!
             #[cfg(target_os = "linux")]
             let mut capturer = match crate::platform_linux::LinuxScreenCapturer::new(display_idx) {
                 Ok(c) => c,
-                Err(_) => {
+                Err(e) => {
+                    *err_slot.lock() = Some(e.to_string());
                     let _ = ready_tx.send(false);
                     return;
                 }
@@ -1989,7 +1998,8 @@ fn spawn_win_linux_h264_worker(
 
             let mut encoder = match OpenH264Encoder::new(init_fps, init_bitrate_kbps, init_q) {
                 Ok(e) => e,
-                Err(_) => {
+                Err(e) => {
+                    *err_slot.lock() = Some(e.to_string());
                     let _ = ready_tx.send(false);
                     return;
                 }
@@ -2001,11 +2011,16 @@ fn spawn_win_linux_h264_worker(
             let mut cur_fps = init_fps.clamp(1, 240);
             let mut cur_q = init_q;
             let mut cur_br = init_bitrate_kbps;
+            let mut use_jpeg = false;
             let mut raw_bgra: Vec<u8> = Vec::new();
             let mut scaled_bgra: Vec<u8> = Vec::new();
             let mut cached_bgra: Vec<u8> = Vec::new();
             let mut cached_dims: (u32, u32) = (0, 0);
+            let mut jpeg_rgb: Vec<u8> = Vec::new();
+            let mut jpeg_buf: Vec<u8> = Vec::new();
             let mut pending_key = true;
+            let mut emitted_any = false;
+            let mut consecutive_cap_errors: u32 = 0;
 
             loop {
                 // Drain live policy / PLI commands before next frame
@@ -2029,7 +2044,14 @@ fn spawn_win_linux_h264_worker(
                             encoder.force_keyframe();
                             pending_key = true;
                         }
-                        NativeCaptureCmd::Codec(_) => {}
+                        NativeCaptureCmd::Codec(c) => {
+                            let next_jpeg = c.trim().eq_ignore_ascii_case("jpeg");
+                            if next_jpeg != use_jpeg {
+                                use_jpeg = next_jpeg;
+                                encoder.force_keyframe();
+                                pending_key = true;
+                            }
+                        }
                         NativeCaptureCmd::Stop => {
                             stopped = true;
                             break;
@@ -2066,12 +2088,14 @@ fn spawn_win_linux_h264_worker(
 
                 let frame_dims = match cap_res {
                     Ok(Some((w, h))) => {
+                        consecutive_cap_errors = 0;
                         cached_bgra.resize(raw_bgra.len(), 0);
                         cached_bgra.copy_from_slice(&raw_bgra);
                         cached_dims = (w, h);
                         Some((w, h))
                     }
                     Ok(None) => {
+                        consecutive_cap_errors = 0;
                         // Static screen: 0 encoding & 0 traffic, unless PLI keyframe was explicitly requested!
                         if pending_key && cached_dims.0 > 0 && cached_dims.1 > 0 {
                             raw_bgra.resize(cached_bgra.len(), 0);
@@ -2082,8 +2106,16 @@ fn spawn_win_linux_h264_worker(
                         }
                     }
                     Err(e) => {
-                        tracing::debug!(error = %e, "native capture tick failed");
-                        std::thread::sleep(Duration::from_millis(25));
+                        let msg = e.to_string();
+                        tracing::debug!(error = %msg, "native capture tick failed");
+                        *err_slot.lock() = Some(msg);
+                        consecutive_cap_errors = consecutive_cap_errors.saturating_add(1);
+                        if (!emitted_any && consecutive_cap_errors >= 5)
+                            || consecutive_cap_errors >= 20
+                        {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(120));
                         continue;
                     }
                 };
@@ -2097,13 +2129,49 @@ fn spawn_win_linux_h264_worker(
                         scale_bgra_bilinear(&raw_bgra, src_w, src_h, dst_w, dst_h, &mut scaled_bgra);
                         &scaled_bgra
                     };
-                    let ts_ms = started.elapsed().as_millis() as u32;
-                    if let Ok(Some(frame)) = encoder.encode_bgra(enc_buf, dst_w, dst_h, ts_ms) {
-                        if frame_tx
-                            .blocking_send((frame.width, frame.height, frame.kind, frame.payload))
-                            .is_err()
-                        {
-                            break;
+                    if use_jpeg {
+                        let need = (dst_w as usize) * (dst_h as usize) * 4;
+                        if enc_buf.len() >= need {
+                            jpeg_rgb.clear();
+                            jpeg_rgb.reserve((dst_w as usize) * (dst_h as usize) * 3);
+                            for px in enc_buf[..need].chunks_exact(4) {
+                                jpeg_rgb.push(px[2]); // R
+                                jpeg_rgb.push(px[1]); // G
+                                jpeg_rgb.push(px[0]); // B
+                            }
+                            jpeg_buf.clear();
+                            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                                &mut jpeg_buf,
+                                cur_q.clamp(35, 95),
+                            );
+                            if enc
+                                .encode(&jpeg_rgb, dst_w, dst_h, image::ColorType::Rgb8)
+                                .is_ok()
+                            {
+                                emitted_any = true;
+                                if frame_tx
+                                    .blocking_send((
+                                        dst_w,
+                                        dst_h,
+                                        EncodedFrameKind::Jpeg,
+                                        Bytes::copy_from_slice(&jpeg_buf),
+                                    ))
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        let ts_ms = started.elapsed().as_millis() as u32;
+                        if let Ok(Some(frame)) = encoder.encode_bgra(enc_buf, dst_w, dst_h, ts_ms) {
+                            emitted_any = true;
+                            if frame_tx
+                                .blocking_send((frame.width, frame.height, frame.kind, frame.payload))
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
                 }
@@ -2314,5 +2382,11 @@ mod tests {
         let (code3, msg3, _) = classify_capture_error("unexpected compositor failure");
         assert_eq!(code3, "capture_failed");
         assert!(msg3.contains("unexpected compositor failure"));
+
+        let (code4, msg4, hint4) =
+            classify_capture_error("wayland_capture_failed: XWayland all black");
+        assert_eq!(code4, "wayland_capture_failed");
+        assert!(msg4.contains("Wayland"));
+        assert!(hint4.contains("Xorg"));
     }
 }

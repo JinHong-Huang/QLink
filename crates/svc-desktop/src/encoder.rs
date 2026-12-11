@@ -213,6 +213,25 @@ pub fn scale_bgra_bilinear(
     }
 }
 
+/// Returns `true` if a BGRA8888 frame buffer is empty or consists exclusively
+/// of pure-black pixels (e.g. XWayland root capture on a Wayland session).
+pub fn is_frame_all_black(bgra: &[u8]) -> bool {
+    let pixel_count = bgra.len() / 4;
+    if pixel_count == 0 {
+        return true;
+    }
+    let step = (pixel_count / 4096).max(1);
+    let mut i = 0usize;
+    while i < pixel_count {
+        let off = i * 4;
+        if bgra[off] != 0 || bgra[off + 1] != 0 || bgra[off + 2] != 0 {
+            return false;
+        }
+        i += step;
+    }
+    true
+}
+
 /// Built-in cross-platform H.264 inter-frame encoder powered by Cisco OpenH264 (BSD-2-Clause,
 /// compiled statically with AVX2/SSE SIMD on Windows & Linux AMD64 — zero external binaries!).
 #[cfg(feature = "h264-sw")]
@@ -447,5 +466,23 @@ mod tests {
         enc.force_keyframe();
         let f3 = enc.encode_bgra(&frame1, w, h, 166).unwrap().expect("pli keyframe");
         assert_eq!(f3.kind, EncodedFrameKind::H264Key);
+    }
+
+    #[test]
+    fn all_black_frame_detector_flags_xwayland_black_and_passes_real_content() {
+        let mut buf = vec![0u8; 640 * 360 * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        assert!(is_frame_all_black(&buf));
+        assert!(is_frame_all_black(&[]));
+
+        for y in 150..214usize {
+            for x in 280..344usize {
+                let off = (y * 640 + x) * 4;
+                buf[off + 2] = 18;
+            }
+        }
+        assert!(!is_frame_all_black(&buf));
     }
 }

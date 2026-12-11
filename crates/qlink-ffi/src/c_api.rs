@@ -165,7 +165,9 @@ fn spawn_rgba_decode_worker(
         .spawn(move || {
             let mut h264_dec: Option<Decoder> = None;
             let mut waiting_for_key = true;
-            let mut requested_h264 = false;
+            let mut requested_jpeg = false;
+            let mut h264_consecutive_errors: u32 = 0;
+            let mut last_codec_req = Instant::now() - Duration::from_secs(5);
             let mut last_kf_req = Instant::now() - Duration::from_secs(5);
             let mut rgba_buf: Vec<u8> = Vec::new();
             let h264_lbl = CString::new("H.264 SIMD").unwrap();
@@ -174,50 +176,102 @@ fn spawn_rgba_decode_worker(
             while let Ok(pkt) = rx.recv() {
                 match pkt.kind {
                     3 | 4 => {
-                        if !requested_h264 {
+                        if !requested_jpeg && last_codec_req.elapsed() >= Duration::from_millis(1200) {
                             let h = handle.load(Ordering::Acquire);
                             if h != 0
                                 && session_manager().send_policy_json(h, r#"{"codec":"h264"}"#)
                             {
-                                requested_h264 = true;
+                                last_codec_req = Instant::now();
                             }
                         }
                     }
                     1 | 2 => {
+                        if requested_jpeg {
+                            if last_codec_req.elapsed() >= Duration::from_millis(2000) {
+                                let h = handle.load(Ordering::Acquire);
+                                if h != 0
+                                    && session_manager().send_policy_json(h, r#"{"codec":"jpeg"}"#)
+                                {
+                                    last_codec_req = Instant::now();
+                                }
+                            }
+                            continue;
+                        }
                         if pkt.kind == 2 && waiting_for_key {
+                            if last_kf_req.elapsed() >= Duration::from_millis(1200) {
+                                last_kf_req = Instant::now();
+                                let h = handle.load(Ordering::Acquire);
+                                if h != 0 {
+                                    session_manager().request_keyframe(h);
+                                }
+                            }
                             continue;
                         }
                         if h264_dec.is_none() {
                             h264_dec = Decoder::new().ok();
                         }
                         let Some(ref mut dec) = h264_dec else {
+                            h264_consecutive_errors = h264_consecutive_errors.saturating_add(1);
+                            if h264_consecutive_errors >= 3 {
+                                requested_jpeg = true;
+                                last_codec_req = Instant::now();
+                                let h = handle.load(Ordering::Acquire);
+                                if h != 0 {
+                                    session_manager().send_policy_json(h, r#"{"codec":"jpeg"}"#);
+                                }
+                            }
                             continue;
                         };
-                        match dec.decode(&pkt.payload) {
-                            Ok(Some(yuv)) => {
+                        let payload = &pkt.payload;
+                        let dec_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                            || match dec.decode(payload) {
+                                Ok(Some(yuv)) => {
+                                    let (w, h) = yuv.dimensions();
+                                    if w >= 2 && h >= 2 {
+                                        rgba_buf.resize(w * h * 4, 0);
+                                        yuv.write_rgba8(&mut rgba_buf);
+                                        Ok(Some((w, h)))
+                                    } else {
+                                        Ok(None)
+                                    }
+                                }
+                                Ok(None) => Ok(None),
+                                Err(_) => Err(()),
+                            },
+                        ));
+                        match dec_outcome {
+                            Ok(Ok(Some((w, h)))) => {
                                 waiting_for_key = false;
-                                let (w, h) = yuv.dimensions();
-                                if w >= 2 && h >= 2 {
-                                    rgba_buf.resize(w * h * 4, 0);
-                                    yuv.write_rgba8(&mut rgba_buf);
-                                    if let Some(cb) = on_rgba {
-                                        unsafe {
-                                            cb(
-                                                user_data.as_ptr(),
-                                                w as u32,
-                                                h as u32,
-                                                h264_lbl.as_ptr(),
-                                                rgba_buf.as_ptr(),
-                                                rgba_buf.len(),
-                                            );
-                                        }
+                                h264_consecutive_errors = 0;
+                                if let Some(cb) = on_rgba {
+                                    unsafe {
+                                        cb(
+                                            user_data.as_ptr(),
+                                            w as u32,
+                                            h as u32,
+                                            h264_lbl.as_ptr(),
+                                            rgba_buf.as_ptr(),
+                                            rgba_buf.len(),
+                                        );
                                     }
                                 }
                             }
-                            Ok(None) => {}
-                            Err(_) => {
+                            Ok(Ok(None)) => {}
+                            Ok(Err(())) | Err(_) => {
+                                h264_consecutive_errors = h264_consecutive_errors.saturating_add(1);
                                 waiting_for_key = true;
-                                if last_kf_req.elapsed() >= Duration::from_millis(800) {
+                                if h264_consecutive_errors >= 3 {
+                                    h264_dec = None;
+                                }
+                                if h264_consecutive_errors >= 5 {
+                                    requested_jpeg = true;
+                                    last_codec_req = Instant::now();
+                                    let h = handle.load(Ordering::Acquire);
+                                    if h != 0 {
+                                        session_manager()
+                                            .send_policy_json(h, r#"{"codec":"jpeg"}"#);
+                                    }
+                                } else if last_kf_req.elapsed() >= Duration::from_millis(800) {
                                     last_kf_req = Instant::now();
                                     let h = handle.load(Ordering::Acquire);
                                     if h != 0 {
@@ -228,11 +282,18 @@ fn spawn_rgba_decode_worker(
                         }
                     }
                     0 => {
-                        if let Ok(img) = image::load_from_memory(&pkt.payload) {
-                            let rgba = img.to_rgba8();
-                            let w = rgba.width();
-                            let h = rgba.height();
-                            let raw = rgba.into_raw();
+                        let jpg_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                            || {
+                                image::load_from_memory(&pkt.payload).ok().map(|img| {
+                                    let rgba = img.to_rgba8();
+                                    let w = rgba.width();
+                                    let h = rgba.height();
+                                    (w, h, rgba.into_raw())
+                                })
+                            },
+                        ));
+                        if let Ok(Some((w, h, raw))) = jpg_outcome {
+                            h264_consecutive_errors = 0;
                             if w >= 2 && h >= 2 {
                                 if let Some(cb) = on_rgba {
                                     unsafe {

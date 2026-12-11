@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/services.dart';
@@ -219,6 +221,24 @@ class ToolWindowPayload {
 
   String encode() => jsonEncode(toJson());
 
+  static const String linuxWindowArgFlag = '--qlink-window-b64';
+
+  /// Parses `--qlink-window-b64 <base64>` from CLI entrypoint args (used on Linux
+  /// to isolate each tool/remote window in its own OS process).
+  static ToolWindowPayload? tryParseLinuxWindowArgs(List<String> args) {
+    for (var i = 0; i + 1 < args.length; i++) {
+      if (args[i] == linuxWindowArgFlag) {
+        try {
+          final rawJson = utf8.decode(base64Decode(args[i + 1].trim()));
+          return tryDecode(rawJson);
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
   static ToolWindowPayload? tryDecode(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
@@ -264,11 +284,27 @@ class ToolWindowPayload {
 /// Manages spawning, deduplicating, theme/locale broadcasting, peer updates, and
 /// shutdown cleanup for standalone tool OS windows from the main QLink window.
 class QlinkWindowCoordinator {
+  static const String _childEventPrefix = 'QLINK_CHILD_EVENT:';
+
   String? _mainWindowId;
+  final Map<String, Process> _linuxChildProcesses = {};
+  void Function(PeerMetadata meta, String usedPin, bool usedPlaintext)?
+      _onPeerConnected;
+  void Function(
+    String instanceKey,
+    String state, {
+    String? error,
+    int? fps,
+    int? width,
+    int? quality,
+  })? _onRemoteControlState;
 
   Future<String> ensureMainWindowId() async {
     if (_mainWindowId != null && _mainWindowId!.isNotEmpty) {
       return _mainWindowId!;
+    }
+    if (Platform.isLinux) {
+      return 'linux_main';
     }
     try {
       final ctrl = await WindowController.fromCurrentEngine();
@@ -276,6 +312,48 @@ class QlinkWindowCoordinator {
       return ctrl.windowId;
     } catch (_) {
       return '';
+    }
+  }
+
+  void _handleWindowMessage(String method, Map<String, dynamic> m) {
+    if (method == 'peerConnected') {
+      final metaMap = m['meta'];
+      if (metaMap is Map && _onPeerConnected != null) {
+        final meta = PeerMetadata.tryParse(jsonEncode(metaMap));
+        if (meta != null) {
+          _onPeerConnected!(
+            meta,
+            (m['used_pin'] ?? '').toString(),
+            m['used_plaintext'] == true,
+          );
+        }
+      }
+    } else if (method == 'remoteControlState' &&
+        _onRemoteControlState != null) {
+      final key = (m['instance_key'] ?? '').toString();
+      final state = (m['state'] ?? '').toString();
+      final err = m['error']?.toString();
+      final fps = (m['fps'] as num?)?.toInt();
+      final width = (m['width'] as num?)?.toInt();
+      final quality = (m['quality'] as num?)?.toInt();
+      _onRemoteControlState!(
+        key,
+        state,
+        error: err,
+        fps: fps,
+        width: width,
+        quality: quality,
+      );
+    } else if (method == 'appendLog') {
+      final lvlRaw = (m['level'] ?? 'info').toString().toLowerCase();
+      final lvl = switch (lvlRaw) {
+        'error' => AppLogLevel.error,
+        'warn' => AppLogLevel.warn,
+        _ => AppLogLevel.info,
+      };
+      final src = (m['source'] ?? 'window').toString();
+      final msg = (m['message'] ?? '').toString();
+      AppLogStore.instance.log(src, msg, level: lvl, writeToDisk: false);
     }
   }
 
@@ -291,52 +369,21 @@ class QlinkWindowCoordinator {
       int? quality,
     })? onRemoteControlState,
   }) async {
+    _onPeerConnected = onPeerConnected;
+    _onRemoteControlState = onRemoteControlState;
+    if (Platform.isLinux) {
+      _mainWindowId = 'linux_main';
+      return;
+    }
     try {
       final ctrl = await WindowController.fromCurrentEngine();
       _mainWindowId = ctrl.windowId;
       await ctrl.setWindowMethodHandler((call) async {
-        if (call.method == 'peerConnected' && call.arguments is Map) {
-          final m = Map<String, dynamic>.from(call.arguments as Map);
-          final metaMap = m['meta'];
-          if (metaMap is Map) {
-            final meta = PeerMetadata.tryParse(jsonEncode(metaMap));
-            if (meta != null) {
-              onPeerConnected(
-                meta,
-                (m['used_pin'] ?? '').toString(),
-                m['used_plaintext'] == true,
-              );
-            }
-          }
-        } else if (call.method == 'remoteControlState' &&
-            call.arguments is Map &&
-            onRemoteControlState != null) {
-          final m = Map<String, dynamic>.from(call.arguments as Map);
-          final key = (m['instance_key'] ?? '').toString();
-          final state = (m['state'] ?? '').toString();
-          final err = m['error']?.toString();
-          final fps = (m['fps'] as num?)?.toInt();
-          final width = (m['width'] as num?)?.toInt();
-          final quality = (m['quality'] as num?)?.toInt();
-          onRemoteControlState(
-            key,
-            state,
-            error: err,
-            fps: fps,
-            width: width,
-            quality: quality,
+        if (call.arguments is Map) {
+          _handleWindowMessage(
+            call.method,
+            Map<String, dynamic>.from(call.arguments as Map),
           );
-        } else if (call.method == 'appendLog' && call.arguments is Map) {
-          final m = Map<String, dynamic>.from(call.arguments as Map);
-          final lvlRaw = (m['level'] ?? 'info').toString().toLowerCase();
-          final lvl = switch (lvlRaw) {
-            'error' => AppLogLevel.error,
-            'warn' => AppLogLevel.warn,
-            _ => AppLogLevel.info,
-          };
-          final src = (m['source'] ?? 'window').toString();
-          final msg = (m['message'] ?? '').toString();
-          AppLogStore.instance.log(src, msg, level: lvl, writeToDisk: false);
         }
         return null;
       });
@@ -348,6 +395,9 @@ class QlinkWindowCoordinator {
   }
 
   Future<bool> isToolWindowOpen(String instanceKey) async {
+    if (Platform.isLinux) {
+      return _linuxChildProcesses.containsKey(instanceKey);
+    }
     try {
       final windows = await WindowController.getAll();
       for (final wc in windows) {
@@ -365,6 +415,15 @@ class QlinkWindowCoordinator {
   }
 
   Future<void> closeToolWindowByInstanceKey(String instanceKey) async {
+    if (Platform.isLinux) {
+      final proc = _linuxChildProcesses.remove(instanceKey);
+      if (proc != null) {
+        try {
+          proc.kill();
+        } catch (_) {}
+      }
+      return;
+    }
     try {
       final windows = await WindowController.getAll();
       for (final wc in windows) {
@@ -384,7 +443,68 @@ class QlinkWindowCoordinator {
     }
   }
 
+  Future<void> _openLinuxChildWindow(ToolWindowPayload payload) async {
+    if (payload.isSingleInstancePerDevice &&
+        _linuxChildProcesses.containsKey(payload.instanceKey)) {
+      return;
+    }
+    final encoded = base64Encode(utf8.encode(payload.encode()));
+    final proc = await Process.start(
+      Platform.resolvedExecutable,
+      [ToolWindowPayload.linuxWindowArgFlag, encoded],
+    );
+    final key = payload.instanceKey;
+    _linuxChildProcesses[key] = proc;
+
+    proc.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+      if (!line.startsWith(_childEventPrefix)) return;
+      final body = line.substring(_childEventPrefix.length);
+      try {
+        final parsed = jsonDecode(body);
+        if (parsed is Map<String, dynamic>) {
+          final kind = (parsed['kind'] ?? '').toString();
+          final data = parsed['data'];
+          if (data is Map) {
+            _handleWindowMessage(kind, Map<String, dynamic>.from(data));
+          }
+        }
+      } catch (_) {}
+    });
+
+    proc.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+      final trimmed = line.trim();
+      if (trimmed.isNotEmpty) {
+        AppLogStore.instance.warn('linux_win', trimmed);
+      }
+    });
+
+    unawaited(
+      proc.exitCode.then((code) {
+        if (identical(_linuxChildProcesses[key], proc)) {
+          _linuxChildProcesses.remove(key);
+        }
+        if (code != 0) {
+          final msg = 'Linux 独立窗口进程异常退出 (exitCode=$code)';
+          AppLogStore.instance.error('linux_win', msg);
+          _onRemoteControlState?.call(key, 'closed', error: msg);
+        } else {
+          _onRemoteControlState?.call(key, 'closed');
+        }
+      }),
+    );
+  }
+
   Future<void> openToolWindow({required ToolWindowPayload payload}) async {
+    if (Platform.isLinux) {
+      await _openLinuxChildWindow(payload);
+      return;
+    }
     if (payload.isSingleInstancePerDevice) {
       try {
         final existingWindows = await WindowController.getAll();
@@ -417,6 +537,7 @@ class QlinkWindowCoordinator {
     required ThemeMode themeMode,
     required Locale? locale,
   }) async {
+    if (Platform.isLinux) return;
     try {
       final myId = await ensureMainWindowId();
       final windows = await WindowController.getAll();
@@ -441,6 +562,16 @@ class QlinkWindowCoordinator {
   }
 
   Future<void> closeAllToolWindows() async {
+    if (Platform.isLinux) {
+      final procs = List<Process>.from(_linuxChildProcesses.values);
+      _linuxChildProcesses.clear();
+      for (final p in procs) {
+        try {
+          p.kill();
+        } catch (_) {}
+      }
+      return;
+    }
     try {
       final myId = await ensureMainWindowId();
       final windows = await WindowController.getAll();
@@ -466,12 +597,14 @@ class QlinkToolWindowApp extends StatefulWidget {
   final ToolWindowPayload payload;
   final WindowController? windowController;
   final bool autoConnectOrLoad;
+  final bool emitChildStdoutEvents;
 
   const QlinkToolWindowApp({
     super.key,
     required this.payload,
     this.windowController,
     this.autoConnectOrLoad = true,
+    this.emitChildStdoutEvents = false,
   });
 
   @override
@@ -533,33 +666,49 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
     }
   }
 
-  Future<void> _notifyPeerConnected(PeerMetadata meta) async {
+  Future<void> _sendToMainWindow(
+    String method,
+    Map<String, dynamic> data,
+  ) async {
+    if (widget.emitChildStdoutEvents) {
+      try {
+        stdout.writeln(
+          '${QlinkWindowCoordinator._childEventPrefix}${jsonEncode({'kind': method, 'data': data})}',
+        );
+      } catch (_) {}
+      return;
+    }
     final mainId = widget.payload.mainWindowId.trim();
     if (mainId.isEmpty) return;
     try {
       await WindowController.fromWindowId(mainId).invokeMethod<void>(
-        'peerConnected',
-        {
-          'meta': {
-            'target': meta.target,
-            'device_id': meta.deviceId,
-            'hostname': meta.hostname,
-            'os': meta.osType,
-            'arch': meta.osArch,
-            'cert_fingerprint': meta.certFingerprint,
-            'remote_addr': meta.remoteAddr,
-            'link_kind': linkRouteTypeSlug(meta.linkType),
-            'transport_mode': meta.plaintext ? 'quic_plaintext' : 'quic_encrypted',
-            'rtt_ms': meta.rttMs,
-          },
-          'used_pin': widget.payload.credentials.fullPin,
-          'used_plaintext': widget.payload.device.preferPlaintext,
-        },
+        method,
+        data,
       );
     } catch (_) {
       // Main window unavailable
     }
   }
+
+  Future<void> _notifyPeerConnected(PeerMetadata meta) => _sendToMainWindow(
+    'peerConnected',
+    {
+      'meta': {
+        'target': meta.target,
+        'device_id': meta.deviceId,
+        'hostname': meta.hostname,
+        'os': meta.osType,
+        'arch': meta.osArch,
+        'cert_fingerprint': meta.certFingerprint,
+        'remote_addr': meta.remoteAddr,
+        'link_kind': linkRouteTypeSlug(meta.linkType),
+        'transport_mode': meta.plaintext ? 'quic_plaintext' : 'quic_encrypted',
+        'rtt_ms': meta.rttMs,
+      },
+      'used_pin': widget.payload.credentials.fullPin,
+      'used_plaintext': widget.payload.device.preferPlaintext,
+    },
+  );
 
   Future<void> _notifyRemoteControlState(
     String state, {
@@ -567,50 +716,34 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
     int? fps,
     int? width,
     int? quality,
-  }) async {
-    final mainId = widget.payload.mainWindowId.trim();
-    if (mainId.isEmpty) return;
-    try {
-      await WindowController.fromWindowId(mainId).invokeMethod<void>(
-        'remoteControlState',
-        {
-          'instance_key': widget.payload.instanceKey,
-          'state': state,
-          'error': ?error,
-          'fps': ?fps,
-          'width': ?width,
-          'quality': ?quality,
-        },
-      );
-    } catch (_) {
-      // Main window unavailable
-    }
-  }
+  }) => _sendToMainWindow(
+    'remoteControlState',
+    {
+      'instance_key': widget.payload.instanceKey,
+      'state': state,
+      'error': ?error,
+      'fps': ?fps,
+      'width': ?width,
+      'quality': ?quality,
+    },
+  );
 
   Future<void> _forwardLogToMain(
     AppLogLevel level,
     String source,
     String message,
-  ) async {
-    final mainId = widget.payload.mainWindowId.trim();
-    if (mainId.isEmpty) return;
-    try {
-      await WindowController.fromWindowId(mainId).invokeMethod<void>(
-        'appendLog',
-        {
-          'level': switch (level) {
-            AppLogLevel.error => 'error',
-            AppLogLevel.warn => 'warn',
-            AppLogLevel.info => 'info',
-          },
-          'source': source,
-          'message': message,
-        },
-      );
-    } catch (_) {
-      // Main window unavailable
-    }
-  }
+  ) => _sendToMainWindow(
+    'appendLog',
+    {
+      'level': switch (level) {
+        AppLogLevel.error => 'error',
+        AppLogLevel.warn => 'warn',
+        AppLogLevel.info => 'info',
+      },
+      'source': source,
+      'message': message,
+    },
+  );
 
   @override
   Widget build(BuildContext context) {

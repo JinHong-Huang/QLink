@@ -393,4 +393,47 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'RemoteDesktopPage keeps waiting overlay until decoder reports a decoded frame',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fake = FakeRemoteControlSession();
+      fake.codecLabel.value = '硬解准备中...';
+      int firstFrameCalls = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildQlinkTheme(Brightness.light),
+          locale: const Locale('zh', 'CN'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: qlinkSupportedLocales,
+          home: RemoteDesktopPage(
+            session: fake,
+            title: 'ubuntu-lab',
+            initialPeerOs: 'linux',
+            desktopMode: true,
+            onFirstFrame: () => firstFrameCalls++,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Even though telemetry.framesSent == 120, decoder hasn't decoded a frame yet.
+      expect(find.text('正在等待远端视频流...'), findsOneWidget);
+      expect(firstFrameCalls, 0);
+
+      // Once local decoder finishes a frame and sets codecLabel, overlay hides & fires onFirstFrame.
+      fake.codecLabel.value = 'H.264 硬解';
+      await tester.pump();
+
+      expect(find.text('正在等待远端视频流...'), findsNothing);
+      expect(firstFrameCalls, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

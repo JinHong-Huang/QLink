@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -1452,5 +1453,46 @@ void main() {
     } finally {
       dir.deleteSync(recursive: true);
     }
+  });
+
+  test('ToolWindowPayload.tryParseLinuxWindowArgs roundtrips base64 CLI args', () {
+    final payload = ToolWindowPayload(
+      kind: ToolWindowKind.remoteDesktop,
+      mainWindowId: 'linux_main',
+      instanceKey: 'remote_desktop:100-000-001',
+      device: RemoteDevice(
+        id: 'dev-1',
+        deviceId: '100-000-001',
+        hostname: 'linux-host',
+        address: '192.168.1.20:21116',
+        osType: 'linux',
+      ),
+      certFingerprint: '0123456789abcdef',
+      accessSecret: 'secret-pass-1234',
+      settings: SelfHostedSettings(),
+      themeMode: ThemeMode.dark,
+      localeCode: 'zh_CN',
+      title: '远程控制 · linux-host',
+      width: 1280,
+      height: 820,
+    );
+    final b64 = base64Encode(utf8.encode(payload.encode()));
+    final parsed = ToolWindowPayload.tryParseLinuxWindowArgs([
+      '--some-flag',
+      ToolWindowPayload.linuxWindowArgFlag,
+      b64,
+    ]);
+    expect(parsed, isNotNull);
+    expect(parsed!.kind, ToolWindowKind.remoteDesktop);
+    expect(parsed.instanceKey, 'remote_desktop:100-000-001');
+    expect(parsed.device.hostname, 'linux-host');
+    expect(ToolWindowPayload.tryParseLinuxWindowArgs(['--other']), isNull);
+    expect(
+      ToolWindowPayload.tryParseLinuxWindowArgs([
+        ToolWindowPayload.linuxWindowArgFlag,
+        'not-valid-base64!!!',
+      ]),
+      isNull,
+    );
   });
 }

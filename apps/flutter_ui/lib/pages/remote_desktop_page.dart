@@ -124,6 +124,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     widget.session.telemetry.addListener(_checkFirstFrameReady);
     widget.session.videoSize.addListener(_checkFirstFrameReady);
     widget.session.connected.addListener(_checkFirstFrameReady);
+    widget.session.codecLabel.addListener(_checkFirstFrameReady);
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkFirstFrameReady());
     _waitHintTimer = Timer(const Duration(seconds: 6), () {
       if (mounted && !_waitTimedOut) {
@@ -142,6 +143,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     widget.session.telemetry.removeListener(_checkFirstFrameReady);
     widget.session.videoSize.removeListener(_checkFirstFrameReady);
     widget.session.connected.removeListener(_checkFirstFrameReady);
+    widget.session.codecLabel.removeListener(_checkFirstFrameReady);
     _closeIme();
     if (_landscapeLocked) {
       SystemChrome.setPreferredOrientations(const []);
@@ -169,10 +171,11 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     if (_didNotifyFirstFrame || !mounted) return;
     final errMsg = widget.session.errorMessage.value;
     final hasError = errMsg != null && errMsg.trim().isNotEmpty;
+    final hasDecodedFrame = widget.session.codecLabel.value != '硬解准备中...';
     final hasFrames = (widget.session.telemetry.value?.framesSent ?? 0) > 0;
     final sizeChanged = widget.session.connected.value &&
         widget.session.videoSize.value != const Size(1920, 1080);
-    if (hasError || hasFrames || sizeChanged) {
+    if (hasError || (hasDecodedFrame && (hasFrames || sizeChanged))) {
       _didNotifyFirstFrame = true;
       widget.onFirstFrame?.call();
     }
@@ -943,12 +946,20 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                     return ValueListenableBuilder<LiveTelemetry?>(
                       valueListenable: widget.session.telemetry,
                       builder: (_, tel, _) {
+                        return ValueListenableBuilder<String>(
+                          valueListenable: widget.session.codecLabel,
+                          builder: (_, codecLbl, _) {
+                        final hasDecodedFrame = codecLbl != '硬解准备中...';
                         final hasFrames = (tel?.framesSent ?? 0) > 0;
                         final hasError = errMsg != null && errMsg.trim().isNotEmpty;
-                        if (isConn && hasFrames && !hasError) {
+                        if (isConn &&
+                            hasDecodedFrame &&
+                            hasFrames &&
+                            !hasError) {
                           return const SizedBox.shrink();
                         }
                         if (isConn &&
+                            hasDecodedFrame &&
                             !hasError &&
                             widget.session.videoSize.value !=
                                 const Size(1920, 1080)) {
@@ -1132,6 +1143,8 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                               ),
                             ),
                           ),
+                        );
+                          },
                         );
                       },
                     );

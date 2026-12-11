@@ -334,7 +334,7 @@ final class HardwareVideoEncoder {
             key: kVTCompressionPropertyKey_ProfileLevel,
             value: (codecMode == .hevc)
                 ? kVTProfileLevel_HEVC_Main_AutoLevel
-                : kVTProfileLevel_H264_High_AutoLevel
+                : kVTProfileLevel_H264_Baseline_AutoLevel
         )
         // Accurate Rec.709 color tagging prevents desktop text / white backgrounds from shifting or washing out.
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
@@ -372,10 +372,13 @@ final class HardwareVideoEncoder {
 }
 
 final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
-    private let useJpeg: Bool
-    private let ciContext: CIContext?
+    private var useJpeg: Bool
+    private var ciContext: CIContext?
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private var quality: CGFloat
+    private var lastFps: Int
+    private var lastQualityInt: Int
+    private var lastBitrateKbps: Int
     private let qualityLock = NSLock()
     private let writeLock = NSLock()
     private let outHandle = FileHandle.standardOutput
@@ -384,6 +387,9 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     init(codecMode: VideoCodecMode, fps: Int, qualityInt: Int, bitrateKbps: Int) {
         self.useJpeg = (codecMode == .jpeg)
         self.quality = CGFloat(qualityInt) / 100.0
+        self.lastFps = fps
+        self.lastQualityInt = qualityInt
+        self.lastBitrateKbps = bitrateKbps
         if !useJpeg {
             self.ciContext = nil
         } else if let dev = MTLCreateSystemDefaultDevice() {
@@ -407,16 +413,51 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     func updateTuning(fps: Int, qualityInt: Int, bitrateKbps: Int) {
         qualityLock.lock()
         self.quality = CGFloat(qualityInt) / 100.0
+        self.lastFps = fps
+        self.lastQualityInt = qualityInt
+        self.lastBitrateKbps = bitrateKbps
+        let enc = self.videoEncoder
         qualityLock.unlock()
-        videoEncoder?.updateParams(fps: fps, qualityInt: qualityInt, bitrateKbps: bitrateKbps)
+        enc?.updateParams(fps: fps, qualityInt: qualityInt, bitrateKbps: bitrateKbps)
     }
 
     func setCodecMode(_ mode: VideoCodecMode) {
-        videoEncoder?.setCodecMode(mode)
+        qualityLock.lock()
+        if mode == .jpeg {
+            self.useJpeg = true
+            if self.ciContext == nil {
+                if let dev = MTLCreateSystemDefaultDevice() {
+                    self.ciContext = CIContext(mtlDevice: dev, options: [.useSoftwareRenderer: false])
+                } else {
+                    self.ciContext = CIContext(options: nil)
+                }
+            }
+            qualityLock.unlock()
+            return
+        }
+        self.useJpeg = false
+        if self.videoEncoder == nil {
+            self.videoEncoder = HardwareVideoEncoder(
+                codecMode: mode,
+                fps: self.lastFps,
+                qualityInt: self.lastQualityInt,
+                bitrateKbps: self.lastBitrateKbps
+            ) { [weak self] w, h, kind, payload in
+                self?.emitPacket(width: w, height: h, kind: kind, payload: payload)
+            }
+            qualityLock.unlock()
+            return
+        }
+        let enc = self.videoEncoder
+        qualityLock.unlock()
+        enc?.setCodecMode(mode)
     }
 
     func requestKeyframe() {
-        videoEncoder?.requestKeyframe()
+        qualityLock.lock()
+        let enc = self.videoEncoder
+        qualityLock.unlock()
+        enc?.requestKeyframe()
     }
 
     private func emitPacket(width: UInt32, height: UInt32, kind: UInt8, payload: Data) {
@@ -462,15 +503,19 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
 
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
-        if !useJpeg {
-            videoEncoder?.encode(pixelBuffer: pixelBuffer)
+        qualityLock.lock()
+        let isJpeg = self.useJpeg
+        let curQ = self.quality
+        let ctx = self.ciContext
+        let enc = self.videoEncoder
+        qualityLock.unlock()
+
+        if !isJpeg {
+            enc?.encode(pixelBuffer: pixelBuffer)
             return
         }
 
-        guard let ctx = ciContext else { return }
-        qualityLock.lock()
-        let curQ = self.quality
-        qualityLock.unlock()
+        guard let ctx else { return }
 
         let w = UInt32(CVPixelBufferGetWidth(pixelBuffer))
         let h = UInt32(CVPixelBufferGetHeight(pixelBuffer))
@@ -663,8 +708,7 @@ func runCapture() async {
                 }
                 let parts = trimmed.split(separator: " ")
                 if parts.count >= 2 && parts[0] == "CODEC",
-                    let nextMode = VideoCodecMode(rawValue: String(parts[1]).lowercased()),
-                    nextMode != .jpeg
+                    let nextMode = VideoCodecMode(rawValue: String(parts[1]).lowercased())
                 {
                     cmdQueue.async {
                         curCodecMode = nextMode

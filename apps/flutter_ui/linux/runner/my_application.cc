@@ -15,12 +15,15 @@ static void qlink_window_method_call_cb(FlMethodChannel* channel,
                                         FlMethodCall* method_call,
                                         gpointer user_data) {
   (void)channel;
-  GtkWindow* window = GTK_WINDOW(user_data);
+  auto** win_slot = static_cast<GtkWidget**>(user_data);
+  GtkWidget* widget = (win_slot != nullptr) ? *win_slot : nullptr;
+  GtkWindow* window =
+      (widget != nullptr && GTK_IS_WINDOW(widget)) ? GTK_WINDOW(widget) : nullptr;
   const gchar* method = fl_method_call_get_name(method_call);
   FlValue* args = fl_method_call_get_args(method_call);
   g_autoptr(FlMethodResponse) response = nullptr;
 
-  if (GTK_IS_WINDOW(window)) {
+  if (window != nullptr) {
     if (strcmp(method, "setTitle") == 0 && args != nullptr &&
         fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
       FlValue* title_val = fl_value_lookup_string(args, "title");
@@ -90,17 +93,34 @@ static void qlink_window_method_call_cb(FlMethodChannel* channel,
   fl_method_call_respond(method_call, response, nullptr);
 }
 
+static void destroy_weak_window_slot(gpointer data) {
+  auto** win_slot = static_cast<GtkWidget**>(data);
+  if (win_slot != nullptr) {
+    if (*win_slot != nullptr) {
+      g_object_remove_weak_pointer(G_OBJECT(*win_slot),
+                                   reinterpret_cast<gpointer*>(win_slot));
+      *win_slot = nullptr;
+    }
+    delete win_slot;
+  }
+}
+
 static void register_qlink_window_channel(FlPluginRegistry* registry) {
   g_autoptr(FlPluginRegistrar) registrar =
       fl_plugin_registry_get_registrar_for_plugin(registry, "QlinkWindowChannel");
   FlView* view = fl_plugin_registrar_get_view(registrar);
   GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(view));
+  auto** win_slot = new GtkWidget*(GTK_IS_WINDOW(toplevel) ? toplevel : nullptr);
+  if (*win_slot != nullptr) {
+    g_object_add_weak_pointer(G_OBJECT(*win_slot),
+                              reinterpret_cast<gpointer*>(win_slot));
+  }
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   FlMethodChannel* channel = fl_method_channel_new(
       fl_plugin_registrar_get_messenger(registrar), "qlink/window",
       FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(channel, qlink_window_method_call_cb,
-                                            toplevel, nullptr);
+                                            win_slot, destroy_weak_window_slot);
   g_object_set_data_full(G_OBJECT(view), "qlink_window_channel", channel,
                          g_object_unref);
 }

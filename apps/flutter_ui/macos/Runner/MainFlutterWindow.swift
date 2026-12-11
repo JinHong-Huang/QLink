@@ -244,6 +244,7 @@ private final class QlinkMacHardwareDecoder {
   private let onRequestKeyframe: () -> Void
   private let onCodecFallback: (String) -> Void
   private let onLog: (String, String) -> Void
+  private let onError: (String) -> Void
 
   private var session: VTDecompressionSession?
   private var fmtDesc: CMVideoFormatDescription?
@@ -255,7 +256,10 @@ private final class QlinkMacHardwareDecoder {
   private var hevcFailed: Bool = false
   private var requestedH264: Bool = false
   private var requestedJpeg: Bool = false
+  private var requestedJpegAtNs: UInt64 = 0
   private var h264ConsecutiveErrors: Int = 0
+  private var totalDecodedFrames: Int = 0
+  private var emittedDecodeError: Bool = false
   private var loggedFirstFrame: Bool = false
   private var lastKfRequestNs: UInt64 = 0
   private var disposed: Bool = false
@@ -267,7 +271,8 @@ private final class QlinkMacHardwareDecoder {
     onSize: @escaping (Int, Int, String) -> Void,
     onRequestKeyframe: @escaping () -> Void,
     onCodecFallback: @escaping (String) -> Void,
-    onLog: @escaping (String, String) -> Void
+    onLog: @escaping (String, String) -> Void,
+    onError: @escaping (String) -> Void
   ) {
     self.texture = texture
     self.registry = registry
@@ -276,6 +281,7 @@ private final class QlinkMacHardwareDecoder {
     self.onRequestKeyframe = onRequestKeyframe
     self.onCodecFallback = onCodecFallback
     self.onLog = onLog
+    self.onError = onError
   }
 
   func submitFrame(kind: UInt8, width: Int, height: Int, payload: Data) {
@@ -336,6 +342,8 @@ private final class QlinkMacHardwareDecoder {
     }
     if kind == 0 {
       h264ConsecutiveErrors = 0
+      totalDecodedFrames += 1
+      requestedJpeg = false
       decodeJpeg(payload)
       return
     }
@@ -350,6 +358,11 @@ private final class QlinkMacHardwareDecoder {
       return
     }
     if !isHevc && requestedJpeg {
+      let now = DispatchTime.now().uptimeNanoseconds
+      if now &- requestedJpegAtNs >= 2_000_000_000 {
+        requestedJpegAtNs = now
+        onCodecFallback("jpeg")
+      }
       return
     }
     if !isKey && waitingForKey {
@@ -414,10 +427,15 @@ private final class QlinkMacHardwareDecoder {
     waitingForKey = true
     if h264ConsecutiveErrors >= 3 && !requestedJpeg {
       requestedJpeg = true
+      requestedJpegAtNs = DispatchTime.now().uptimeNanoseconds
       onLog("warn", "VideoToolbox H.264 failed repeatedly, requesting JPEG fallback")
       onCodecFallback("jpeg")
     } else {
       throttledKeyframeRequest()
+    }
+    if h264ConsecutiveErrors >= 6 && totalDecodedFrames == 0 && !emittedDecodeError {
+      emittedDecodeError = true
+      onError("视频硬件解码失败（\(reason)）。若被控端为 Linux Wayland，请确认被控端屏幕采集权限与网络连通性。")
     }
   }
 
@@ -636,6 +654,7 @@ private final class QlinkMacHardwareDecoder {
       if status == noErr, let pb = imageBuffer {
         self.queue.async { [weak self] in
           self?.h264ConsecutiveErrors = 0
+          self?.totalDecodedFrames += 1
         }
         self.publishPixelBuffer(pb, label: label)
       } else if status != noErr && allowJpegFallback {
@@ -926,6 +945,17 @@ private final class QlinkMacRemotePlugin: NSObject, FlutterStreamHandler {
               "type": "log",
               "handle": s.nativeHandle,
               "level": level,
+              "message": msg,
+            ])
+          }
+        },
+        onError: { [weak self] msg in
+          guard let holder = box.session else { return }
+          holder.runOrQueue { [weak self, weak holder] in
+            guard let s = holder else { return }
+            self?.emitEvent([
+              "type": "error",
+              "handle": s.nativeHandle,
               "message": msg,
             ])
           }
