@@ -157,7 +157,7 @@ pub fn compute_h264_dims(src_w: u32, src_h: u32, max_width: u32) -> (u32, u32) {
         out_w = ((f64::from(out_w) * s).round() as u32).max(16);
         out_h = ((f64::from(out_h) * s).round() as u32).max(16);
     }
-    ((out_w & !1).max(16), (out_h & !1).max(16))
+    ((out_w & !7).max(16), (out_h & !1).max(16))
 }
 
 /// Fast bilinear BGRA downscaler (used when Windows/Linux screen resolution exceeds requested `max_width`

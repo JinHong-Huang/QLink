@@ -107,6 +107,8 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   bool _desktopFullscreen = false;
   bool _didNotifyFirstFrame = false;
   int _pressedDesktopButtons = 0;
+  int _lastDesktopMoveSentUs = 0;
+  (int, int)? _lastDesktopMovePt;
 
   bool get _isDesktop =>
       widget.desktopMode ??
@@ -614,11 +616,21 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     }
   }
 
+  void _sendDesktopMouseMove(int x, int y, {bool force = false}) {
+    final pt = (x, y);
+    if (_lastDesktopMovePt == pt) return;
+    final nowUs = DateTime.now().microsecondsSinceEpoch;
+    if (!force && (nowUs - _lastDesktopMoveSentUs) < 8000) return;
+    _lastDesktopMoveSentUs = nowUs;
+    _lastDesktopMovePt = pt;
+    widget.session.sendMouseMove(x, y, relative: false);
+  }
+
   void _handleDesktopHover(PointerHoverEvent ev) {
     if (!_desktopInputEnabled) return;
     final pt = _mapGlobalToVideo(ev.position);
     if (pt != null) {
-      widget.session.sendMouseMove(pt.$1, pt.$2, relative: false);
+      _sendDesktopMouseMove(pt.$1, pt.$2);
     }
   }
 
@@ -626,7 +638,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     if (!_desktopInputEnabled) return;
     final pt = _mapGlobalToVideo(ev.position);
     if (pt != null) {
-      widget.session.sendMouseMove(pt.$1, pt.$2, relative: false);
+      _sendDesktopMouseMove(pt.$1, pt.$2, force: true);
     }
     _syncDesktopMouseButtons(ev.buttons);
   }
@@ -635,7 +647,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     if (!_desktopInputEnabled) return;
     final pt = _mapGlobalToVideo(ev.position);
     if (pt != null) {
-      widget.session.sendMouseMove(pt.$1, pt.$2, relative: false);
+      _sendDesktopMouseMove(pt.$1, pt.$2);
     }
     _syncDesktopMouseButtons(ev.buttons);
   }

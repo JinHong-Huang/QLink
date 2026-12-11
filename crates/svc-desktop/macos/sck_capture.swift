@@ -584,7 +584,7 @@ func makeConfig(srcW: Int, srcH: Int, maxWidth: Int, fps: Int, codecMode: VideoC
             outH = max(16, Int((Double(outH) * scale).rounded()))
         }
     }
-    outW = max(16, (outW / 2) * 2)
+    outW = max(16, (outW / 8) * 8)
     outH = max(16, (outH / 2) * 2)
 
     let clampedFps = max(1, min(1000, fps))

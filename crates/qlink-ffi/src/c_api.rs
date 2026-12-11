@@ -5,12 +5,14 @@
 //! - `qlink_ffi_start_session_rgba`: decodes H.264 (OpenH264 SIMD) / JPEG into RGBA8888 pixel
 //!   buffers inside `qlink-ffi`, automatically negotiating H.264 if the host starts with HEVC.
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use openh264::decoder::Decoder;
+use openh264::OpenH264API;
+use openh264::decoder::{Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
 use parking_lot::Mutex;
 
@@ -109,9 +111,64 @@ struct DecodePacket {
     payload: Vec<u8>,
 }
 
+struct DecodeQueueInner {
+    packets: VecDeque<DecodePacket>,
+    closed: bool,
+}
+
+struct DecodeQueue {
+    inner: StdMutex<DecodeQueueInner>,
+    cond: Condvar,
+}
+
+impl DecodeQueue {
+    fn new() -> Self {
+        Self {
+            inner: StdMutex::new(DecodeQueueInner {
+                packets: VecDeque::with_capacity(16),
+                closed: false,
+            }),
+            cond: Condvar::new(),
+        }
+    }
+
+    fn push(&self, pkt: DecodePacket) {
+        let Ok(mut g) = self.inner.lock() else {
+            return;
+        };
+        if g.closed {
+            return;
+        }
+        // Jump straight to fresh keyframes (1) or JPEG frames (0) to eliminate stale latency.
+        if pkt.kind == 1 || pkt.kind == 0 || g.packets.len() >= 60 {
+            g.packets.clear();
+        }
+        g.packets.push_back(pkt);
+        self.cond.notify_one();
+    }
+
+    fn pop_with_backlog(&self) -> Option<(DecodePacket, usize)> {
+        let mut g = self.inner.lock().ok()?;
+        while g.packets.is_empty() && !g.closed {
+            g = self.cond.wait(g).ok()?;
+        }
+        let pkt = g.packets.pop_front()?;
+        let remaining = g.packets.len();
+        Some((pkt, remaining))
+    }
+
+    fn close(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.closed = true;
+            g.packets.clear();
+        }
+        self.cond.notify_all();
+    }
+}
+
 struct RgbaCallbacks {
     user_data: UserPtr,
-    frame_tx: Mutex<Option<mpsc::SyncSender<DecodePacket>>>,
+    queue: Arc<DecodeQueue>,
     decode_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     on_connected: Option<OnCStrCallback>,
     on_telemetry: Option<OnCStrCallback>,
@@ -125,14 +182,10 @@ impl SessionCallbacks for RgbaCallbacks {
     }
 
     fn on_video_frame(&self, kind: u8, _width: u32, _height: u32, _ts_ms: u32, payload: &[u8]) {
-        let guard = self.frame_tx.lock();
-        if let Some(ref tx) = *guard {
-            let pkt = DecodePacket {
-                kind,
-                payload: payload.to_vec(),
-            };
-            let _ = tx.try_send(pkt);
-        }
+        self.queue.push(DecodePacket {
+            kind,
+            payload: payload.to_vec(),
+        });
     }
 
     fn on_telemetry(&self, telemetry_json: &str) {
@@ -144,9 +197,9 @@ impl SessionCallbacks for RgbaCallbacks {
     }
 
     fn on_closed(&self, reason: &str) {
-        // Close channel & join decode worker before notifying runner so user_data stays valid
+        // Close queue & join decode worker before notifying runner so user_data stays valid
         // for all rgba frame callbacks!
-        let _ = self.frame_tx.lock().take();
+        self.queue.close();
         if let Some(th) = self.decode_thread.lock().take() {
             let _ = th.join();
         }
@@ -154,10 +207,15 @@ impl SessionCallbacks for RgbaCallbacks {
     }
 }
 
+fn build_h264_decoder() -> Option<Decoder> {
+    let cfg = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+    Decoder::with_api_config(OpenH264API::from_source(), cfg).ok()
+}
+
 fn spawn_rgba_decode_worker(
     handle: Arc<AtomicU64>,
     user_data: UserPtr,
-    rx: mpsc::Receiver<DecodePacket>,
+    queue: Arc<DecodeQueue>,
     on_rgba: Option<OnRgbaVideoCallback>,
 ) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
@@ -166,14 +224,16 @@ fn spawn_rgba_decode_worker(
             let mut h264_dec: Option<Decoder> = None;
             let mut waiting_for_key = true;
             let mut requested_jpeg = false;
+            let mut h264_decoded_any = false;
             let mut h264_consecutive_errors: u32 = 0;
             let mut last_codec_req = Instant::now() - Duration::from_secs(5);
             let mut last_kf_req = Instant::now() - Duration::from_secs(5);
+            let mut last_display_at = Instant::now() - Duration::from_secs(1);
             let mut rgba_buf: Vec<u8> = Vec::new();
             let h264_lbl = CString::new("H.264 SIMD").unwrap();
             let jpeg_lbl = CString::new("JPEG").unwrap();
 
-            while let Ok(pkt) = rx.recv() {
+            while let Some((pkt, remaining)) = queue.pop_with_backlog() {
                 match pkt.kind {
                     3 | 4 => {
                         if !requested_jpeg && last_codec_req.elapsed() >= Duration::from_millis(1200) {
@@ -198,7 +258,7 @@ fn spawn_rgba_decode_worker(
                             continue;
                         }
                         if pkt.kind == 2 && waiting_for_key {
-                            if last_kf_req.elapsed() >= Duration::from_millis(1200) {
+                            if last_kf_req.elapsed() >= Duration::from_millis(400) {
                                 last_kf_req = Instant::now();
                                 let h = handle.load(Ordering::Acquire);
                                 if h != 0 {
@@ -208,11 +268,11 @@ fn spawn_rgba_decode_worker(
                             continue;
                         }
                         if h264_dec.is_none() {
-                            h264_dec = Decoder::new().ok();
+                            h264_dec = build_h264_decoder();
                         }
                         let Some(ref mut dec) = h264_dec else {
                             h264_consecutive_errors = h264_consecutive_errors.saturating_add(1);
-                            if h264_consecutive_errors >= 3 {
+                            if !h264_decoded_any && h264_consecutive_errors >= 3 {
                                 requested_jpeg = true;
                                 last_codec_req = Instant::now();
                                 let h = handle.load(Ordering::Acquire);
@@ -223,16 +283,22 @@ fn spawn_rgba_decode_worker(
                             continue;
                         };
                         let payload = &pkt.payload;
+                        let skip_rgba =
+                            remaining > 0 && last_display_at.elapsed() < Duration::from_millis(80);
                         let dec_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                             || match dec.decode(payload) {
                                 Ok(Some(yuv)) => {
-                                    let (w, h) = yuv.dimensions();
-                                    if w >= 2 && h >= 2 {
-                                        rgba_buf.resize(w * h * 4, 0);
-                                        yuv.write_rgba8(&mut rgba_buf);
-                                        Ok(Some((w, h)))
+                                    if skip_rgba {
+                                        Ok(Some((0usize, 0usize)))
                                     } else {
-                                        Ok(None)
+                                        let (w, h) = yuv.dimensions();
+                                        if w >= 2 && h >= 2 {
+                                            rgba_buf.resize(w * h * 4, 0);
+                                            yuv.write_rgba8(&mut rgba_buf);
+                                            Ok(Some((w, h)))
+                                        } else {
+                                            Ok(None)
+                                        }
                                     }
                                 }
                                 Ok(None) => Ok(None),
@@ -243,16 +309,20 @@ fn spawn_rgba_decode_worker(
                             Ok(Ok(Some((w, h)))) => {
                                 waiting_for_key = false;
                                 h264_consecutive_errors = 0;
-                                if let Some(cb) = on_rgba {
-                                    unsafe {
-                                        cb(
-                                            user_data.as_ptr(),
-                                            w as u32,
-                                            h as u32,
-                                            h264_lbl.as_ptr(),
-                                            rgba_buf.as_ptr(),
-                                            rgba_buf.len(),
-                                        );
+                                h264_decoded_any = true;
+                                if !skip_rgba && w >= 2 && h >= 2 {
+                                    last_display_at = Instant::now();
+                                    if let Some(cb) = on_rgba {
+                                        unsafe {
+                                            cb(
+                                                user_data.as_ptr(),
+                                                w as u32,
+                                                h as u32,
+                                                h264_lbl.as_ptr(),
+                                                rgba_buf.as_ptr(),
+                                                rgba_buf.len(),
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -263,7 +333,7 @@ fn spawn_rgba_decode_worker(
                                 if h264_consecutive_errors >= 3 {
                                     h264_dec = None;
                                 }
-                                if h264_consecutive_errors >= 5 {
+                                if !h264_decoded_any && h264_consecutive_errors >= 5 {
                                     requested_jpeg = true;
                                     last_codec_req = Instant::now();
                                     let h = handle.load(Ordering::Acquire);
@@ -271,7 +341,7 @@ fn spawn_rgba_decode_worker(
                                         session_manager()
                                             .send_policy_json(h, r#"{"codec":"jpeg"}"#);
                                     }
-                                } else if last_kf_req.elapsed() >= Duration::from_millis(800) {
+                                } else if last_kf_req.elapsed() >= Duration::from_millis(400) {
                                     last_kf_req = Instant::now();
                                     let h = handle.load(Ordering::Acquire);
                                     if h != 0 {
@@ -295,6 +365,7 @@ fn spawn_rgba_decode_worker(
                         if let Ok(Some((w, h, raw))) = jpg_outcome {
                             h264_consecutive_errors = 0;
                             if w >= 2 && h >= 2 {
+                                last_display_at = Instant::now();
                                 if let Some(cb) = on_rgba {
                                     unsafe {
                                         cb(
@@ -375,12 +446,12 @@ pub unsafe extern "C" fn qlink_ffi_start_session_rgba(
 
     let ud = UserPtr(user_data as usize);
     let handle_cell = Arc::new(AtomicU64::new(0));
-    let (frame_tx, frame_rx) = mpsc::sync_channel(4);
-    let decode_thread = spawn_rgba_decode_worker(handle_cell.clone(), ud, frame_rx, on_rgba_frame);
+    let queue = Arc::new(DecodeQueue::new());
+    let decode_thread = spawn_rgba_decode_worker(handle_cell.clone(), ud, queue.clone(), on_rgba_frame);
 
     let cb = Arc::new(RgbaCallbacks {
         user_data: ud,
-        frame_tx: Mutex::new(Some(frame_tx)),
+        queue,
         decode_thread: Mutex::new(decode_thread),
         on_connected,
         on_telemetry,
@@ -471,7 +542,7 @@ mod tests {
         let mut enc = Encoder::new().unwrap();
         let bitstream = enc.encode(&yuv).unwrap().to_vec();
 
-        let mut dec = Decoder::new().unwrap();
+        let mut dec = build_h264_decoder().unwrap();
         let decoded = dec.decode(&bitstream).unwrap().expect("decoded frame");
         let (dw, dh) = decoded.dimensions();
         assert_eq!((dw, dh), (w, h));
@@ -479,5 +550,29 @@ mod tests {
         decoded.write_rgba8(&mut rgba);
         assert_eq!(rgba.len(), w * h * 4);
         assert_eq!(rgba[3], 255);
+    }
+
+    #[test]
+    fn decode_queue_coalesces_stale_frames_on_keyframe_and_reports_backlog() {
+        let q = DecodeQueue::new();
+        q.push(DecodePacket { kind: 2, payload: vec![1] });
+        q.push(DecodePacket { kind: 2, payload: vec![2] });
+        q.push(DecodePacket { kind: 2, payload: vec![3] });
+        // Incoming keyframe drops all stale P-frames before it.
+        q.push(DecodePacket { kind: 1, payload: vec![9] });
+        q.push(DecodePacket { kind: 2, payload: vec![10] });
+
+        let (first, rem1) = q.pop_with_backlog().expect("first frame");
+        assert_eq!(first.kind, 1);
+        assert_eq!(first.payload, vec![9]);
+        assert_eq!(rem1, 1);
+
+        let (second, rem2) = q.pop_with_backlog().expect("second frame");
+        assert_eq!(second.kind, 2);
+        assert_eq!(second.payload, vec![10]);
+        assert_eq!(rem2, 0);
+
+        q.close();
+        assert!(q.pop_with_backlog().is_none());
     }
 }

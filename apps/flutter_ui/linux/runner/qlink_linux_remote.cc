@@ -137,6 +137,7 @@ static const QlinkFfiApi& GetFfiApi() {
 
 struct LinuxPixelBufferState {
   std::mutex mu;
+  std::vector<uint8_t> staging_buf;
   std::vector<uint8_t> pending_buf;
   std::vector<uint8_t> front_buf;
   uint32_t pending_w = 0;
@@ -475,9 +476,11 @@ static void OnFfiRgbaFrame(void* ud,
   auto ps = sess->pixel_state;
   if (!ps || ptr == nullptr || len == 0 || w == 0 || h == 0) return;
 
+  ps->staging_buf.resize(len);
+  std::memcpy(ps->staging_buf.data(), ptr, len);
   {
     std::lock_guard<std::mutex> lock(ps->mu);
-    ps->pending_buf.assign(ptr, ptr + len);
+    ps->pending_buf.swap(ps->staging_buf);
     ps->pending_w = w;
     ps->pending_h = h;
     ps->dirty = true;
