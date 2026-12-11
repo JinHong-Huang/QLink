@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -236,6 +237,7 @@ static void qlink_pixel_buffer_texture_init(QlinkPixelBufferTexture* self) {
 
 namespace {
 
+struct LinuxRemotePluginState;
 struct LinuxRemoteSession;
 
 struct IdleEventDispatch {
