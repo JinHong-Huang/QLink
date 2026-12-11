@@ -81,6 +81,16 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../target/release/qlink_ffi.dll")
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../target/release/qlink_ffi.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../target/debug/qlink_ffi.dll")
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../target/debug/qlink_ffi.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 if(PLUGIN_BUNDLED_LIBRARIES)
   install(FILES "${PLUGIN_BUNDLED_LIBRARIES}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

@@ -1212,5 +1212,25 @@ void main() {
     final mono = QlinkFonts.mono(fontSize: 12);
     expect(mono.fontFamily, QlinkFonts.monoFamily);
     expect(mono.fontFamilyFallback, QlinkFonts.monoFallback);
+
+    expect(qlinkLocalizationsDelegates, contains(AppLocalizations.delegate));
+    for (final d in GlobalMaterialLocalizations.delegates) {
+      expect(qlinkLocalizationsDelegates, contains(d));
+    }
+    expect(qlinkSupportedLocales, contains(kZhCnLocale));
+    expect(qlinkSupportedLocales, contains(kEnUsLocale));
+    expect(resolveQlinkLocale(null, qlinkSupportedLocales), kZhCnLocale);
+    expect(
+      resolveQlinkLocale(const Locale('zh'), qlinkSupportedLocales),
+      kZhCnLocale,
+    );
+    expect(resolveQlinkLocale(kZhCnLocale, qlinkSupportedLocales), kZhCnLocale);
+    expect(
+      resolveQlinkLocale(const Locale('en'), qlinkSupportedLocales),
+      kEnUsLocale,
+    );
+    expect(localeToSlug(kZhCnLocale), 'zh_CN');
+    expect(parseLocaleSlug('zh_CN'), kZhCnLocale);
+    expect(parseLocaleSlug('en'), const Locale('en'));
   });
 }

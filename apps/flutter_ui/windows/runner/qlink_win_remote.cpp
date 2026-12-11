@@ -36,6 +36,7 @@ struct QlinkWinFfiApi {
   StrHandleFn send_input_json = nullptr;
   StrHandleFn send_policy_json = nullptr;
   KeyframeFn request_keyframe = nullptr;
+  std::string last_error;
 };
 
 static std::wstring DirNameW(const std::wstring& p) {
@@ -56,61 +57,90 @@ static void AppendAncestorDllCandidates(std::vector<std::wstring>& out,
   }
 }
 
-static const QlinkWinFfiApi& GetWinFfiApi() {
+static QlinkWinFfiApi GetWinFfiApi() {
+  static std::mutex api_mu;
   static QlinkWinFfiApi api;
-  static std::once_flag once;
-  std::call_once(once, []() {
-    std::vector<std::wstring> candidates;
-    wchar_t env_buf[MAX_PATH] = {0};
-    DWORD env_len = ::GetEnvironmentVariableW(L"QLINK_BIN_DIR", env_buf, MAX_PATH);
-    if (env_len > 0 && env_len < MAX_PATH) {
-      candidates.push_back(std::wstring(env_buf) + L"\\qlink_ffi.dll");
-    }
-    wchar_t exe_buf[MAX_PATH] = {0};
-    DWORD exe_len = ::GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
-    std::wstring exe_dir;
-    if (exe_len > 0) {
-      exe_dir = DirNameW(std::wstring(exe_buf, exe_len));
-      if (!exe_dir.empty()) {
-        candidates.push_back(exe_dir + L"\\qlink_ffi.dll");
-      }
-    }
-    wchar_t cwd_buf[MAX_PATH] = {0};
-    DWORD cwd_len = ::GetCurrentDirectoryW(MAX_PATH, cwd_buf);
-    if (cwd_len > 0 && cwd_len < MAX_PATH) {
-      AppendAncestorDllCandidates(candidates, std::wstring(cwd_buf, cwd_len));
-    }
+  std::lock_guard<std::mutex> lock(api_mu);
+  if (api.loaded) {
+    return api;
+  }
+
+  api.last_error.clear();
+  std::vector<std::wstring> candidates;
+  wchar_t env_buf[MAX_PATH] = {0};
+  DWORD env_len = ::GetEnvironmentVariableW(L"QLINK_BIN_DIR", env_buf, MAX_PATH);
+  if (env_len > 0 && env_len < MAX_PATH) {
+    candidates.push_back(std::wstring(env_buf) + L"\\qlink_ffi.dll");
+  }
+  wchar_t exe_buf[MAX_PATH] = {0};
+  DWORD exe_len = ::GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
+  std::wstring exe_dir;
+  if (exe_len > 0 && exe_len < MAX_PATH) {
+    exe_dir = DirNameW(std::wstring(exe_buf, exe_len));
     if (!exe_dir.empty()) {
-      AppendAncestorDllCandidates(candidates, exe_dir);
+      candidates.push_back(exe_dir + L"\\qlink_ffi.dll");
     }
-    for (const auto& path : candidates) {
-      DWORD attrs = ::GetFileAttributesW(path.c_str());
-      if (attrs != INVALID_FILE_ATTRIBUTES) {
-        api.dll = ::LoadLibraryW(path.c_str());
-        if (api.dll != nullptr) break;
-      }
+  }
+  wchar_t cwd_buf[MAX_PATH] = {0};
+  DWORD cwd_len = ::GetCurrentDirectoryW(MAX_PATH, cwd_buf);
+  if (cwd_len > 0 && cwd_len < MAX_PATH) {
+    AppendAncestorDllCandidates(candidates, std::wstring(cwd_buf, cwd_len));
+  }
+  if (!exe_dir.empty()) {
+    AppendAncestorDllCandidates(candidates, exe_dir);
+  }
+
+  DWORD last_win_err = ERROR_MOD_NOT_FOUND;
+  for (const auto& path : candidates) {
+    DWORD attrs = ::GetFileAttributesW(path.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES) {
+      api.dll = ::LoadLibraryExW(path.c_str(), nullptr,
+                                 LOAD_WITH_ALTERED_SEARCH_PATH);
+      if (api.dll != nullptr) break;
+      last_win_err = ::GetLastError();
     }
+  }
+  if (api.dll == nullptr) {
+    api.dll = ::LoadLibraryW(L"qlink_ffi.dll");
     if (api.dll == nullptr) {
-      api.dll = ::LoadLibraryW(L"qlink_ffi.dll");
+      DWORD fallback_err = ::GetLastError();
+      if (last_win_err == ERROR_MOD_NOT_FOUND || fallback_err != 0) {
+        last_win_err = fallback_err;
+      }
+      api.last_error = "LoadLibrary failed (Win32 error " +
+                       std::to_string(last_win_err) + ")";
+      return api;
     }
-    if (api.dll == nullptr) return;
+  }
 
-    api.start_rgba = reinterpret_cast<StartRgbaFn>(
-        ::GetProcAddress(api.dll, "qlink_ffi_start_session_rgba"));
-    api.stop_session = reinterpret_cast<StopFn>(
-        ::GetProcAddress(api.dll, "qlink_ffi_stop_session"));
-    api.send_mouse_move = reinterpret_cast<MouseMoveFn>(
-        ::GetProcAddress(api.dll, "qlink_ffi_send_mouse_move"));
-    api.send_input_json = reinterpret_cast<StrHandleFn>(
-        ::GetProcAddress(api.dll, "qlink_ffi_send_input_json"));
-    api.send_policy_json = reinterpret_cast<StrHandleFn>(
-        ::GetProcAddress(api.dll, "qlink_ffi_send_policy_json"));
-    api.request_keyframe = reinterpret_cast<KeyframeFn>(
-        ::GetProcAddress(api.dll, "qlink_ffi_request_keyframe"));
+  api.start_rgba = reinterpret_cast<StartRgbaFn>(
+      ::GetProcAddress(api.dll, "qlink_ffi_start_session_rgba"));
+  api.stop_session = reinterpret_cast<StopFn>(
+      ::GetProcAddress(api.dll, "qlink_ffi_stop_session"));
+  api.send_mouse_move = reinterpret_cast<MouseMoveFn>(
+      ::GetProcAddress(api.dll, "qlink_ffi_send_mouse_move"));
+  api.send_input_json = reinterpret_cast<StrHandleFn>(
+      ::GetProcAddress(api.dll, "qlink_ffi_send_input_json"));
+  api.send_policy_json = reinterpret_cast<StrHandleFn>(
+      ::GetProcAddress(api.dll, "qlink_ffi_send_policy_json"));
+  api.request_keyframe = reinterpret_cast<KeyframeFn>(
+      ::GetProcAddress(api.dll, "qlink_ffi_request_keyframe"));
 
-    api.loaded = api.start_rgba && api.stop_session && api.send_mouse_move &&
-                 api.send_input_json && api.send_policy_json && api.request_keyframe;
-  });
+  api.loaded = api.start_rgba && api.stop_session && api.send_mouse_move &&
+               api.send_input_json && api.send_policy_json && api.request_keyframe;
+  if (!api.loaded) {
+    DWORD sym_err = ::GetLastError();
+    api.last_error = "GetProcAddress failed (Win32 error " +
+                     std::to_string(sym_err) + ")";
+    ::FreeLibrary(api.dll);
+    api.dll = nullptr;
+    api.start_rgba = nullptr;
+    api.stop_session = nullptr;
+    api.send_mouse_move = nullptr;
+    api.send_input_json = nullptr;
+    api.send_policy_json = nullptr;
+    api.request_keyframe = nullptr;
+  }
   return api;
 }
 
@@ -196,7 +226,6 @@ class QlinkWinRemotePlugin
                    std::unique_ptr<flutter::EventSink<flutter::EncodableValue>>&& sink)
                 -> std::unique_ptr<flutter::StreamHandlerError<flutter::EncodableValue>> {
               if (auto self = weak.lock()) {
-                std::lock_guard<std::mutex> lock(self->event_mu_);
                 self->event_sink_ = std::move(sink);
               }
               return nullptr;
@@ -204,7 +233,6 @@ class QlinkWinRemotePlugin
             [weak](const flutter::EncodableValue*)
                 -> std::unique_ptr<flutter::StreamHandlerError<flutter::EncodableValue>> {
               if (auto self = weak.lock()) {
-                std::lock_guard<std::mutex> lock(self->event_mu_);
                 self->event_sink_.reset();
               }
               return nullptr;
@@ -213,8 +241,18 @@ class QlinkWinRemotePlugin
   }
 
   ~QlinkWinRemotePlugin() override {
-    registrar_->UnregisterTopLevelWindowProcDelegate(win_proc_id_);
-    const auto& api = GetWinFfiApi();
+    if (method_ch_) {
+      method_ch_->SetMethodCallHandler(nullptr);
+    }
+    if (event_ch_) {
+      event_ch_->SetStreamHandler(nullptr);
+    }
+    event_sink_.reset();
+    if (registrar_ != nullptr && win_proc_id_ >= 0) {
+      registrar_->UnregisterTopLevelWindowProcDelegate(win_proc_id_);
+      win_proc_id_ = -1;
+    }
+    const auto api = GetWinFfiApi();
     std::unordered_map<uint64_t, std::shared_ptr<WinRemoteSession>> copy;
     {
       std::lock_guard<std::mutex> lock(sess_mu_);
@@ -222,7 +260,7 @@ class QlinkWinRemotePlugin
     }
     for (auto& kv : copy) {
       if (api.loaded && kv.first != 0) api.stop_session(kv.first);
-      if (kv.second && kv.second->texture_id >= 0) {
+      if (kv.second && kv.second->texture_id >= 0 && tex_registrar_ != nullptr) {
         tex_registrar_->UnregisterTexture(kv.second->texture_id);
       }
     }
@@ -252,32 +290,29 @@ class QlinkWinRemotePlugin
       pending.swap(event_queue_);
     }
     for (const auto& ev : pending) {
-      {
-        std::lock_guard<std::mutex> lock(event_mu_);
-        if (event_sink_) {
-          flutter::EncodableMap m;
-          m[flutter::EncodableValue("type")] = flutter::EncodableValue(ev.type);
-          m[flutter::EncodableValue("handle")] =
-              flutter::EncodableValue(static_cast<int64_t>(ev.handle));
-          if (ev.type == "connected" || ev.type == "telemetry") {
-            m[flutter::EncodableValue("payload")] =
-                flutter::EncodableValue(ev.payload);
-          } else if (ev.type == "error") {
-            m[flutter::EncodableValue("message")] =
-                flutter::EncodableValue(ev.payload);
-          } else if (ev.type == "closed") {
-            m[flutter::EncodableValue("reason")] =
-                flutter::EncodableValue(ev.payload);
-          } else if (ev.type == "video_size") {
-            m[flutter::EncodableValue("width")] =
-                flutter::EncodableValue(static_cast<int64_t>(ev.width));
-            m[flutter::EncodableValue("height")] =
-                flutter::EncodableValue(static_cast<int64_t>(ev.height));
-            m[flutter::EncodableValue("codecLabel")] =
-                flutter::EncodableValue(ev.codec_label);
-          }
-          event_sink_->Success(flutter::EncodableValue(m));
+      if (event_sink_) {
+        flutter::EncodableMap m;
+        m[flutter::EncodableValue("type")] = flutter::EncodableValue(ev.type);
+        m[flutter::EncodableValue("handle")] =
+            flutter::EncodableValue(static_cast<int64_t>(ev.handle));
+        if (ev.type == "connected" || ev.type == "telemetry") {
+          m[flutter::EncodableValue("payload")] =
+              flutter::EncodableValue(ev.payload);
+        } else if (ev.type == "error") {
+          m[flutter::EncodableValue("message")] =
+              flutter::EncodableValue(ev.payload);
+        } else if (ev.type == "closed") {
+          m[flutter::EncodableValue("reason")] =
+              flutter::EncodableValue(ev.payload);
+        } else if (ev.type == "video_size") {
+          m[flutter::EncodableValue("width")] =
+              flutter::EncodableValue(static_cast<int64_t>(ev.width));
+          m[flutter::EncodableValue("height")] =
+              flutter::EncodableValue(static_cast<int64_t>(ev.height));
+          m[flutter::EncodableValue("codecLabel")] =
+              flutter::EncodableValue(ev.codec_label);
         }
+        event_sink_->Success(flutter::EncodableValue(m));
       }
       if (ev.cleanup) {
         std::shared_ptr<WinRemoteSession> removed;
@@ -289,7 +324,7 @@ class QlinkWinRemotePlugin
             sessions_.erase(it);
           }
         }
-        if (removed && removed->texture_id >= 0) {
+        if (removed && removed->texture_id >= 0 && tex_registrar_ != nullptr) {
           tex_registrar_->UnregisterTexture(removed->texture_id);
         }
       }
@@ -409,7 +444,7 @@ void QlinkWinRemotePlugin::HandleMethod(
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
   const auto& method = call.method_name();
-  const auto& api = GetWinFfiApi();
+  const auto api = GetWinFfiApi();
 
   if (method == "startRemoteControl") {
     std::string cfg = ReadStr(args, "configJson");
@@ -418,9 +453,15 @@ void QlinkWinRemotePlugin::HandleMethod(
       return;
     }
     if (!api.loaded) {
-      result->Error(
-          "FFI_MISSING",
-          "Unable to load qlink_ffi.dll (please run cargo build --workspace --release)");
+      std::string err = "Unable to load qlink_ffi.dll";
+      if (!api.last_error.empty()) {
+        err += ": " + api.last_error;
+      }
+      result->Error("FFI_MISSING", err);
+      return;
+    }
+    if (tex_registrar_ == nullptr) {
+      result->Error("TEXTURE_UNAVAILABLE", "Flutter TextureRegistrar is null");
       return;
     }
     auto sess = std::make_shared<WinRemoteSession>();
@@ -487,7 +528,7 @@ void QlinkWinRemotePlugin::HandleMethod(
         sessions_.erase(it);
       }
     }
-    if (removed && removed->texture_id >= 0) {
+    if (removed && removed->texture_id >= 0 && tex_registrar_ != nullptr) {
       tex_registrar_->UnregisterTexture(removed->texture_id);
     }
     result->Success();
@@ -524,10 +565,16 @@ void QlinkWinRemotePlugin::HandleMethod(
 }  // namespace
 
 void RegisterQlinkDesktopRemote(flutter::FlutterViewController* controller) {
+  if (controller == nullptr || controller->engine() == nullptr ||
+      controller->view() == nullptr) {
+    return;
+  }
   auto reg_ref = controller->engine()->GetRegistrarForPlugin("QlinkWinRemote");
+  if (reg_ref == nullptr) return;
   auto* registrar =
       flutter::PluginRegistrarManager::GetInstance()
           ->GetRegistrar<flutter::PluginRegistrarWindows>(reg_ref);
+  if (registrar == nullptr) return;
   HWND hwnd = ::GetAncestor(controller->view()->GetNativeWindow(), GA_ROOT);
   auto plugin = std::make_shared<QlinkWinRemotePlugin>(registrar, hwnd);
   plugin->BindChannels();

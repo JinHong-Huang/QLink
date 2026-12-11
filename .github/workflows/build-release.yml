@@ -103,8 +103,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
           Copy-Item -Recurse -Force apps/flutter_ui/build/windows/x64/runner/Release/* "$staging/"
-          foreach ($bin in @("qlink-agent.exe", "qlink-cli.exe", "qlink-rendezvous.exe")) {
-            Copy-Item -Force "target/release/$bin" "$staging/"
+          foreach ($bin in @("qlink-agent.exe", "qlink-cli.exe", "qlink-rendezvous.exe", "qlink_ffi.dll")) {
+            $src = "target/release/$bin"
+            if (-not (Test-Path $src)) {
+              throw "Expected Rust artifact not found: $src"
+            }
+            Copy-Item -Force $src "$staging/"
           }
 
           # Best-effort copy of MSVC x64 CRT DLLs so QLink runs cleanly on fresh Windows machines
@@ -113,7 +117,7 @@ jobs:
             Sort-Object FullName -Descending
           if ($crtDirs) {
             $crtDir = $crtDirs[0].FullName
-            foreach ($dll in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            foreach ($dll in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll")) {
               $srcDll = Join-Path $crtDir $dll
               $dstDll = Join-Path $staging $dll
               if ((Test-Path $srcDll) -and -not (Test-Path $dstDll)) {
@@ -215,7 +219,8 @@ jobs:
           mkdir -p dist/staging-linux-amd64
 
           cp -a apps/flutter_ui/build/linux/x64/release/bundle/. dist/staging-linux-amd64/
-          for bin in qlink-agent qlink-cli qlink-rendezvous; do
+          for bin in qlink-agent qlink-cli qlink-rendezvous libqlink_ffi.so; do
+            test -f "target/release/$bin"
             cp -a "target/release/$bin" dist/staging-linux-amd64/
           done
           chmod +x dist/staging-linux-amd64/qlink_ui \
@@ -231,10 +236,10 @@ jobs:
 
           echo "=== Verifying DEB ==="
           dpkg-deb --info "$deb_out"
-          dpkg-deb --contents "$deb_out" | grep -E 'qlink_ui|dev\.qlink\.qlink_ui\.desktop|dev\.qlink\.qlink_ui\.png'
+          dpkg-deb --contents "$deb_out" | grep -E 'qlink_ui|libqlink_ffi\.so|dev\.qlink\.qlink_ui\.desktop|dev\.qlink\.qlink_ui\.png'
           echo "=== Verifying RPM ==="
           rpm -qip "$rpm_out"
-          rpm -qlp "$rpm_out" | grep -E 'qlink_ui|dev\.qlink\.qlink_ui\.desktop|dev\.qlink\.qlink_ui\.png'
+          rpm -qlp "$rpm_out" | grep -E 'qlink_ui|libqlink_ffi\.so|dev\.qlink\.qlink_ui\.desktop|dev\.qlink\.qlink_ui\.png'
           rpm -qp --scripts "$rpm_out"
           ls -lh "$deb_out" "$rpm_out"
 

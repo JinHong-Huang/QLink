@@ -41,12 +41,23 @@ ThemeMode parseThemeModeSlug(String raw) => switch (raw.trim().toLowerCase()) {
   _ => ThemeMode.light,
 };
 
-String localeToSlug(Locale? locale) => locale?.languageCode ?? '';
+String localeToSlug(Locale? locale) {
+  if (locale == null) return '';
+  final country = locale.countryCode;
+  if (country != null && country.isNotEmpty) {
+    return '${locale.languageCode}_$country';
+  }
+  return locale.languageCode;
+}
 
 Locale? parseLocaleSlug(String raw) {
-  final t = raw.trim().toLowerCase();
+  final t = raw.trim();
   if (t.isEmpty) return null;
-  return Locale(t);
+  final parts = t.split(RegExp(r'[-_]'));
+  if (parts.length >= 2 && parts[1].isNotEmpty) {
+    return Locale(parts[0].toLowerCase(), parts[1].toUpperCase());
+  }
+  return Locale(parts[0].toLowerCase());
 }
 
 /// Thin native OS window helper backed by the per-engine `qlink/window` MethodChannel
@@ -607,7 +618,8 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
       themeMode: _themeMode,
       locale: _locale,
       localizationsDelegates: qlinkLocalizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
+      supportedLocales: qlinkSupportedLocales,
+      localeResolutionCallback: resolveQlinkLocale,
       home: body,
     );
   }

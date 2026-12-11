@@ -100,6 +100,16 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../target/release/libqlink_ffi.so")
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../target/release/libqlink_ffi.so"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../target/debug/libqlink_ffi.so")
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../target/debug/libqlink_ffi.so"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
   install(FILES "${bundled_library}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

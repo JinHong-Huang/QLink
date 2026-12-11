@@ -2,13 +2,13 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
-/// Cross-platform typography stack so Windows (`Segoe UI` + `Microsoft YaHei UI`),
+/// Cross-platform typography stack so Windows (`Microsoft YaHei UI` + `Segoe UI`),
 /// Linux (`Noto Sans CJK SC` + `JetBrains Mono` / `DejaVu Sans Mono`), and macOS
 /// (`SF Pro` + `PingFang SC` + `Menlo`) render crisp Latin + Simplified Chinese glyphs
 /// without falling back to SimSun or Japanese CJK variants.
 abstract final class QlinkFonts {
   static String? get uiFamily {
-    if (Platform.isWindows) return 'Segoe UI';
+    if (Platform.isWindows) return 'Microsoft YaHei UI';
     if (Platform.isLinux) return 'Noto Sans CJK SC';
     return null;
   }
@@ -16,8 +16,8 @@ abstract final class QlinkFonts {
   static List<String> get uiFallback {
     if (Platform.isWindows) {
       return const [
-        'Microsoft YaHei UI',
         'Microsoft YaHei',
+        'Segoe UI',
         'Segoe UI Emoji',
         'Segoe UI Symbol',
         'SimHei',

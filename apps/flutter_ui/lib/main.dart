@@ -76,7 +76,7 @@ class QlinkApp extends StatefulWidget {
 class _QlinkAppState extends State<QlinkApp> {
   final _windowCoordinator = QlinkWindowCoordinator();
   ThemeMode _themeMode = ThemeMode.light;
-  Locale? _locale = const Locale('zh');
+  Locale? _locale = kZhCnLocale;
 
   @override
   Widget build(BuildContext context) {
@@ -88,7 +88,8 @@ class _QlinkAppState extends State<QlinkApp> {
       themeMode: _themeMode,
       locale: _locale,
       localizationsDelegates: qlinkLocalizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
+      supportedLocales: qlinkSupportedLocales,
+      localeResolutionCallback: resolveQlinkLocale,
       home: QlinkShell(
         locale: _locale,
         themeMode: _themeMode,
