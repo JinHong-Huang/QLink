@@ -304,6 +304,14 @@ impl MediaStats {
         }
         self.started_at.elapsed().as_millis() as u32
     }
+
+    fn tick_idle(&mut self) {
+        if self.win_frames == 0 && self.win_start.elapsed() >= Duration::from_millis(1200) {
+            self.fps = 0.0;
+            self.bytes_per_sec = 0;
+            self.win_start = Instant::now();
+        }
+    }
 }
 
 fn handle_incoming_media_frame(
@@ -588,11 +596,12 @@ async fn run_remote_session(
                         } => {
                             let local_rtt = s.rtt().as_millis() as u32;
                             let eff_rtt = if local_rtt > 0 { local_rtt } else { rtt_ms };
-                            let m = st.lock();
+                            let mut m = st.lock();
+                            m.tick_idle();
                             let tel = LiveTelemetry {
                                 session_id,
                                 rtt_ms: eff_rtt,
-                                actual_fps: if m.fps > 0.0 { m.fps } else { actual_fps },
+                                actual_fps: if m.frames_received > 0 { m.fps } else { actual_fps },
                                 target_fps,
                                 width: if m.width > 0 { m.width } else { width },
                                 height: if m.height > 0 { m.height } else { height },
@@ -612,7 +621,7 @@ async fn run_remote_session(
                                 transport_label,
                                 targets_count: 1,
                                 frames_sent: m.frames_received,
-                                bytes_per_sec: if m.bytes_per_sec > 0 {
+                                bytes_per_sec: if m.frames_received > 0 {
                                     m.bytes_per_sec
                                 } else {
                                     bytes_per_sec

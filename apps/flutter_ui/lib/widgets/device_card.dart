@@ -371,12 +371,8 @@ class RemoteDeviceCard extends StatelessWidget {
       DeviceOnlineState.unknown => p.inkMuted,
     };
 
-    final (routeLabel, routeIcon, routeColor) = switch (device.linkType) {
-      LinkRouteType.lanDirect => (s.routeLan, Icons.lan_rounded, p.success),
-      LinkRouteType.p2pPunch => (s.routePunch, Icons.hub_rounded, p.brand),
-      LinkRouteType.relay => (s.routeRelay, Icons.cloud_sync_rounded, p.warning),
-      LinkRouteType.unknown => (null, null, p.inkMuted),
-    };
+    final (routeLabel, routeIcon, routeColor) =
+        resolveLinkRouteBadge(s, p, device.linkType);
 
     final (qualLabel, qualColor) = switch (device.qualityGrade) {
       NetworkQualityGrade.excellent => (s.qualExcellent, p.success),

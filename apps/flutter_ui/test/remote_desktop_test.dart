@@ -3,11 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qlink_ui/bridge.dart';
+import 'package:qlink_ui/device_store.dart';
 import 'package:qlink_ui/keyboard_mapper.dart';
 import 'package:qlink_ui/l10n/l10n.dart';
 import 'package:qlink_ui/pages/remote_desktop_page.dart';
 import 'package:qlink_ui/remote_native_bridge.dart';
 import 'package:qlink_ui/theme.dart';
+import 'package:qlink_ui/window_manager.dart';
 
 class FakeRemoteControlSession implements RemoteControlSession {
   @override
@@ -432,6 +434,107 @@ void main() {
 
       expect(find.text('正在等待远端视频流...'), findsNothing);
       expect(firstFrameCalls, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Desktop HUD shows route, concise quality (2K), fps, rtt, speed without duplicate device title, and window title includes route',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fake = FakeRemoteControlSession();
+      fake.peerMeta.value = const PeerMetadata(
+        target: '192.168.1.10:21116',
+        deviceId: '100-200-300',
+        hostname: 'macmini',
+        osType: 'macos',
+        osArch: 'aarch64',
+        certFingerprint: '',
+        remoteAddr: '192.168.1.10:21116',
+        linkType: LinkRouteType.lanDirect,
+        plaintext: false,
+        rttMs: 2.0,
+      );
+      fake.telemetry.value = const LiveTelemetry(
+        sessionId: 'test-hud',
+        rttMs: 2,
+        actualFps: 60.0,
+        targetFps: 60,
+        width: 2560,
+        height: 1440,
+        quality: 90,
+        lastFrameKb: 18,
+        strategyLabel: '2K 超清',
+        autoFps: false,
+        autoClarity: false,
+        autoQuality: false,
+        policyFps: 60,
+        policyWidth: 2560,
+        policyQuality: 90,
+        transportLabel: 'QUIC-TLS',
+        targetsCount: 1,
+        framesSent: 120,
+        bytesPerSec: 3500000,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildQlinkTheme(Brightness.light),
+          locale: const Locale('zh', 'CN'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: qlinkSupportedLocales,
+          home: RemoteDesktopPage(
+            session: fake,
+            title: 'macmini',
+            initialPeerOs: 'macos',
+            desktopMode: true,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('macmini'), findsNothing);
+      expect(find.text('局域网直连'), findsOneWidget);
+      expect(find.text('2K'), findsOneWidget);
+      expect(find.text('60 fps'), findsOneWidget);
+      expect(find.text('2 ms'), findsOneWidget);
+      expect(find.text('3.3 MB/s'), findsOneWidget);
+      expect(find.text('HEVC 硬解'), findsOneWidget);
+
+      final payload = ToolWindowPayload(
+        kind: ToolWindowKind.remoteDesktop,
+        mainWindowId: 'main',
+        instanceKey: 'remote_desktop:100-200-300',
+        device: RemoteDevice(
+          id: 'd1',
+          deviceId: '100-200-300',
+          hostname: 'macmini',
+          address: '192.168.1.10:21116',
+          linkType: LinkRouteType.lanDirect,
+        ),
+        certFingerprint: '',
+        accessSecret: '',
+        settings: SelfHostedSettings(),
+        themeMode: ThemeMode.light,
+        localeCode: 'zh_CN',
+        title: '远程控制 · macmini',
+        width: 1280,
+        height: 820,
+      );
+      final zh = lookupAppLocalizations(const Locale('zh'));
+      expect(payload.localizedTitle(zh), '远程桌面控制 · macmini · 局域网直连');
+      expect(
+        payload.localizedTitle(zh, linkType: LinkRouteType.p2pPunch),
+        '远程桌面控制 · macmini · NAT 打洞',
+      );
+      expect(
+        payload.localizedTitle(zh, linkType: LinkRouteType.relay),
+        '远程桌面控制 · macmini · 公网中转',
+      );
 
       await tester.pumpWidget(const SizedBox.shrink());
     },

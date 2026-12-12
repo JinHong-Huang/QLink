@@ -13,6 +13,7 @@ import 'l10n/l10n.dart';
 import 'pages/remote_desktop_page.dart';
 import 'remote_native_bridge.dart';
 import 'theme.dart';
+import 'widgets.dart';
 import 'widgets/device_tools.dart';
 
 enum ToolWindowKind { terminal, files, clipboard, remoteDesktop }
@@ -171,13 +172,19 @@ class ToolWindowPayload {
 
   bool get isSingleInstancePerDevice => kind != ToolWindowKind.terminal;
 
-  String localizedTitle(AppLocalizations l10n) {
+  String localizedTitle(AppLocalizations l10n, {LinkRouteType? linkType}) {
     final prefix = switch (kind) {
       ToolWindowKind.terminal => l10n.btnTerminal,
       ToolWindowKind.files => l10n.btnFiles,
       ToolWindowKind.clipboard => l10n.btnClipboard,
       ToolWindowKind.remoteDesktop => l10n.btnStartControl,
     };
+    if (kind == ToolWindowKind.remoteDesktop) {
+      final route = formatLinkRouteLabel(l10n, linkType ?? device.linkType);
+      if (route != null && route.isNotEmpty) {
+        return '$prefix · ${device.displayTitle} · $route';
+      }
+    }
     return '$prefix · ${device.displayTitle}';
   }
 
@@ -614,6 +621,7 @@ class QlinkToolWindowApp extends StatefulWidget {
 class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
   late ThemeMode _themeMode;
   late Locale? _locale;
+  LinkRouteType? _liveLinkType;
   final _bridge = QlinkBridge();
 
   @override
@@ -649,7 +657,10 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
                   effectiveLocale.languageCode == 'en' ? 'en' : 'zh';
               final localized = lookupAppLocalizations(Locale(lang));
               await QlinkNativeWindow.setTitle(
-                widget.payload.localizedTitle(localized),
+                widget.payload.localizedTitle(
+                  localized,
+                  linkType: _liveLinkType,
+                ),
               );
             }
           case 'focusWindow':
@@ -690,25 +701,37 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
     }
   }
 
-  Future<void> _notifyPeerConnected(PeerMetadata meta) => _sendToMainWindow(
-    'peerConnected',
-    {
-      'meta': {
-        'target': meta.target,
-        'device_id': meta.deviceId,
-        'hostname': meta.hostname,
-        'os': meta.osType,
-        'arch': meta.osArch,
-        'cert_fingerprint': meta.certFingerprint,
-        'remote_addr': meta.remoteAddr,
-        'link_kind': linkRouteTypeSlug(meta.linkType),
-        'transport_mode': meta.plaintext ? 'quic_plaintext' : 'quic_encrypted',
-        'rtt_ms': meta.rttMs,
+  Future<void> _notifyPeerConnected(PeerMetadata meta) async {
+    if (meta.linkType != LinkRouteType.unknown) {
+      _liveLinkType = meta.linkType;
+      final effectiveLocale =
+          _locale ?? WidgetsBinding.instance.platformDispatcher.locale;
+      final lang = effectiveLocale.languageCode == 'en' ? 'en' : 'zh';
+      final localized = lookupAppLocalizations(Locale(lang));
+      await QlinkNativeWindow.setTitle(
+        widget.payload.localizedTitle(localized, linkType: meta.linkType),
+      );
+    }
+    await _sendToMainWindow(
+      'peerConnected',
+      {
+        'meta': {
+          'target': meta.target,
+          'device_id': meta.deviceId,
+          'hostname': meta.hostname,
+          'os': meta.osType,
+          'arch': meta.osArch,
+          'cert_fingerprint': meta.certFingerprint,
+          'remote_addr': meta.remoteAddr,
+          'link_kind': linkRouteTypeSlug(meta.linkType),
+          'transport_mode': meta.plaintext ? 'quic_plaintext' : 'quic_encrypted',
+          'rtt_ms': meta.rttMs,
+        },
+        'used_pin': widget.payload.credentials.fullPin,
+        'used_plaintext': widget.payload.device.preferPlaintext,
       },
-      'used_pin': widget.payload.credentials.fullPin,
-      'used_plaintext': widget.payload.device.preferPlaintext,
-    },
-  );
+    );
+  }
 
   Future<void> _notifyRemoteControlState(
     String state, {

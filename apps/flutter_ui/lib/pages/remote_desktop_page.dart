@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app_logger.dart';
 import '../bridge.dart';
+import '../device_store.dart';
 import '../keyboard_mapper.dart';
 import '../l10n/l10n.dart';
 import '../remote_native_bridge.dart';
@@ -1227,23 +1228,102 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                    Text(
-                      widget.title,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
+                    if (!_isDesktop) ...[
+                      Text(
+                        widget.title,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
                       ),
+                      const SizedBox(width: 8),
+                    ],
+                    ValueListenableBuilder<PeerMetadata?>(
+                      valueListenable: widget.session.peerMeta,
+                      builder: (_, meta, _) {
+                        final linkType = meta?.linkType ?? LinkRouteType.unknown;
+                        final (routeLabel, routeIcon, _) =
+                            resolveLinkRouteBadge(s, p, linkType);
+                        if (routeLabel == null) {
+                          return const SizedBox.shrink();
+                        }
+                        final hudRouteColor = switch (linkType) {
+                          LinkRouteType.lanDirect => const Color(0xFF34D399),
+                          LinkRouteType.p2pPunch => const Color(0xFF60A5FA),
+                          LinkRouteType.relay => const Color(0xFFFBBF24),
+                          LinkRouteType.unknown => const Color(0xFF94A3B8),
+                        };
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: _hudChip(
+                            routeLabel,
+                            icon: routeIcon,
+                            color: hudRouteColor,
+                          ),
+                        );
+                      },
                     ),
-                    const SizedBox(width: 8),
                     ValueListenableBuilder<LiveTelemetry?>(
                       valueListenable: widget.session.telemetry,
                       builder: (_, tel, _) {
-                        final fps = tel?.actualFps ?? 0.0;
-                        final rtt = tel?.rttMs ?? 0;
-                        return _hudChip(
-                          '${fps.toStringAsFixed(0)}fps · ${rtt}ms',
-                          color: const Color(0xFF34D399),
+                        return ValueListenableBuilder<Size>(
+                          valueListenable: widget.session.videoSize,
+                          builder: (_, sz, _) {
+                            final fps = tel?.actualFps ?? 0.0;
+                            final rtt = tel?.rttMs ?? 0;
+                            final bps = tel?.bytesPerSec ?? 0;
+                            final effW = (tel != null && tel.width > 0)
+                                ? tel.width
+                                : sz.width.round();
+                            final effH = (tel != null && tel.height > 0)
+                                ? tel.height
+                                : sz.height.round();
+                            final qualityLabel =
+                                formatShortVideoQualityLabel(s, effW);
+
+                            final fpsColor = fps >= 45
+                                ? const Color(0xFF34D399)
+                                : (fps >= 20
+                                    ? const Color(0xFFFBBF24)
+                                    : const Color(0xFFF87171));
+                            final rttColor = rtt <= 25
+                                ? const Color(0xFF34D399)
+                                : (rtt <= 80
+                                    ? const Color(0xFFFBBF24)
+                                    : const Color(0xFFF87171));
+
+                            return Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Tooltip(
+                                  message: effW > 0 && effH > 0
+                                      ? '$effW×$effH'
+                                      : qualityLabel,
+                                  child: _hudChip(
+                                    qualityLabel,
+                                    color: const Color(0xFFC084FC),
+                                    onTap: _openStrategySheet,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                _hudChip(
+                                  '${fps.toStringAsFixed(0)} fps',
+                                  color: fpsColor,
+                                ),
+                                const SizedBox(width: 6),
+                                _hudChip(
+                                  '$rtt ms',
+                                  color: rttColor,
+                                ),
+                                const SizedBox(width: 6),
+                                _hudChip(
+                                  formatByteRate(bps),
+                                  color: const Color(0xFF38BDF8),
+                                ),
+                              ],
+                            );
+                          },
                         );
                       },
                     ),
@@ -1384,22 +1464,43 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     );
   }
 
-  Widget _hudChip(String text, {Color color = const Color(0xFF93C5FD)}) {
-    return Container(
+  Widget _hudChip(
+    String text, {
+    IconData? icon,
+    Color color = const Color(0xFF93C5FD),
+    VoidCallback? onTap,
+  }) {
+    final chip = Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.18),
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: color.withValues(alpha: 0.4)),
       ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: color,
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 12, color: color),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            text,
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
       ),
+    );
+    if (onTap == null) return chip;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: chip,
     );
   }
 

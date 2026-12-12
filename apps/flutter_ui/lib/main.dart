@@ -1335,7 +1335,11 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     if (!mounted) return;
     final (w, h) =
         ToolWindowPayload.defaultDimensions(ToolWindowKind.remoteDesktop);
-    final titlePrefix = context.l10n.btnStartControl;
+    final s = context.l10n;
+    final routeSuffix = formatLinkRouteLabel(s, dev.linkType);
+    final windowTitle = routeSuffix != null && routeSuffix.isNotEmpty
+        ? '${s.btnStartControl} · ${dev.displayTitle} · $routeSuffix'
+        : '${s.btnStartControl} · ${dev.displayTitle}';
     final payload = ToolWindowPayload(
       kind: ToolWindowKind.remoteDesktop,
       mainWindowId: mainWindowId,
@@ -1346,7 +1350,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       settings: _settings,
       themeMode: widget.themeMode,
       localeCode: localeToSlug(widget.locale),
-      title: '$titlePrefix · ${dev.displayTitle}',
+      title: windowTitle,
       width: w,
       height: h,
       initialFps: _controlFps,

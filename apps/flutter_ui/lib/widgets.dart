@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'bridge.dart';
+import 'device_store.dart';
 import 'l10n/l10n.dart';
 import 'theme.dart';
 
@@ -629,6 +630,42 @@ String formatVideoQualityLabel(
   if (width <= 2800) return s.clarity2k;
   if (width <= 4096) return s.clarity4k;
   return s.clarityOriginal;
+}
+
+/// Concise quality badge label for compact HUDs (`360p` / `480p` / `720p` / `1080p` / `2K` / `4K` / `原画`).
+String formatShortVideoQualityLabel(AppLocalizations s, int width) {
+  if (width <= 0) return s.clarityOriginal;
+  if (width <= 720) return '360p';
+  if (width <= 1024) return '480p';
+  if (width <= 1500) return '720p';
+  if (width <= 2100) return '1080p';
+  if (width <= 2800) return '2K';
+  if (width <= 4096) return '4K';
+  return s.clarityOriginal;
+}
+
+/// Localized link-route label (`局域网直连` / `P2P 打洞` / `公网中转`).
+String? formatLinkRouteLabel(AppLocalizations s, LinkRouteType type) {
+  return switch (type) {
+    LinkRouteType.lanDirect => s.routeLan,
+    LinkRouteType.p2pPunch => s.routePunch,
+    LinkRouteType.relay => s.routeRelay,
+    LinkRouteType.unknown => null,
+  };
+}
+
+/// Shared `(label, icon, color)` tuple for link-route badges across cards and HUDs.
+(String?, IconData?, Color) resolveLinkRouteBadge(
+  AppLocalizations s,
+  QlinkPalette p,
+  LinkRouteType type,
+) {
+  return switch (type) {
+    LinkRouteType.lanDirect => (s.routeLan, Icons.lan_rounded, p.success),
+    LinkRouteType.p2pPunch => (s.routePunch, Icons.hub_rounded, p.brand),
+    LinkRouteType.relay => (s.routeRelay, Icons.cloud_sync_rounded, p.warning),
+    LinkRouteType.unknown => (null, null, p.inkMuted),
+  };
 }
 
 /// Reusable live telemetry dashboard + real-time strategy tuner
