@@ -1024,6 +1024,12 @@ private final class QlinkMacRemotePlugin: NSObject, FlutterStreamHandler {
             "reason": msg,
           ])
           s.plugin?.cleanupSession(h)
+          s.decoder.releaseDecoder()
+          // Defer final release of `s` to the main queue so it cannot race with
+          // main-thread texture unregistration or window teardown.
+          DispatchQueue.main.async {
+            withExtendedLifetime(s) {}
+          }
         }
       }
 

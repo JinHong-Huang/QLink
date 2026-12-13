@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -65,6 +65,7 @@ fn emit_cstr(cb: Option<OnCStrCallback>, ud: UserPtr, msg: &str) {
 
 struct RawCallbacks {
     user_data: UserPtr,
+    closed: AtomicBool,
     on_connected: Option<OnCStrCallback>,
     on_video_frame: Option<OnRawVideoCallback>,
     on_telemetry: Option<OnCStrCallback>,
@@ -74,10 +75,16 @@ struct RawCallbacks {
 
 impl SessionCallbacks for RawCallbacks {
     fn on_connected(&self, peer_meta_json: &str) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         emit_cstr(self.on_connected, self.user_data, peer_meta_json);
     }
 
     fn on_video_frame(&self, kind: u8, width: u32, height: u32, ts_ms: u32, payload: &[u8]) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(cb) = self.on_video_frame {
             unsafe {
                 cb(
@@ -94,14 +101,23 @@ impl SessionCallbacks for RawCallbacks {
     }
 
     fn on_telemetry(&self, telemetry_json: &str) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         emit_cstr(self.on_telemetry, self.user_data, telemetry_json);
     }
 
     fn on_error(&self, message: &str) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         emit_cstr(self.on_error, self.user_data, message);
     }
 
     fn on_closed(&self, reason: &str) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
         emit_cstr(self.on_closed, self.user_data, reason);
     }
 }
@@ -168,6 +184,7 @@ impl DecodeQueue {
 
 struct RgbaCallbacks {
     user_data: UserPtr,
+    closed: AtomicBool,
     queue: Arc<DecodeQueue>,
     decode_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     on_connected: Option<OnCStrCallback>,
@@ -178,10 +195,16 @@ struct RgbaCallbacks {
 
 impl SessionCallbacks for RgbaCallbacks {
     fn on_connected(&self, peer_meta_json: &str) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         emit_cstr(self.on_connected, self.user_data, peer_meta_json);
     }
 
     fn on_video_frame(&self, kind: u8, _width: u32, _height: u32, _ts_ms: u32, payload: &[u8]) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         self.queue.push(DecodePacket {
             kind,
             payload: payload.to_vec(),
@@ -189,14 +212,23 @@ impl SessionCallbacks for RgbaCallbacks {
     }
 
     fn on_telemetry(&self, telemetry_json: &str) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         emit_cstr(self.on_telemetry, self.user_data, telemetry_json);
     }
 
     fn on_error(&self, message: &str) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         emit_cstr(self.on_error, self.user_data, message);
     }
 
     fn on_closed(&self, reason: &str) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
         // Close queue & join decode worker before notifying runner so user_data stays valid
         // for all rgba frame callbacks!
         self.queue.close();
@@ -412,6 +444,7 @@ pub unsafe extern "C" fn qlink_ffi_start_session_raw(
     };
     let cb = Arc::new(RawCallbacks {
         user_data: UserPtr(user_data as usize),
+        closed: AtomicBool::new(false),
         on_connected,
         on_video_frame,
         on_telemetry,
@@ -451,6 +484,7 @@ pub unsafe extern "C" fn qlink_ffi_start_session_rgba(
 
     let cb = Arc::new(RgbaCallbacks {
         user_data: ud,
+        closed: AtomicBool::new(false),
         queue,
         decode_thread: Mutex::new(decode_thread),
         on_connected,

@@ -107,6 +107,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   bool _nativePixelMode = false;
   bool _desktopFullscreen = false;
   bool _didNotifyFirstFrame = false;
+  bool _appFocused = true;
   int _pressedDesktopButtons = 0;
   int _lastDesktopMoveSentUs = 0;
   (int, int)? _lastDesktopMovePt;
@@ -114,6 +115,23 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   bool get _isDesktop =>
       widget.desktopMode ??
       (Platform.isMacOS || Platform.isLinux || Platform.isWindows);
+
+  bool get _isVideoStreamReady {
+    final errMsg = widget.session.errorMessage.value;
+    final hasError = errMsg != null && errMsg.trim().isNotEmpty;
+    if (hasError || !widget.session.connected.value) return false;
+    final hasDecodedFrame = widget.session.codecLabel.value != '硬解准备中...';
+    if (!hasDecodedFrame) return false;
+    final hasFrames = (widget.session.telemetry.value?.framesSent ?? 0) > 0;
+    final sizeChanged = widget.session.videoSize.value != const Size(1920, 1080);
+    return hasFrames || sizeChanged;
+  }
+
+  bool get _shouldHideLocalCursor =>
+      _isDesktop &&
+      _desktopInputEnabled &&
+      _appFocused &&
+      _isVideoStreamReady;
 
   @override
   void initState() {
@@ -162,10 +180,22 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      if (_appFocused && mounted) {
+        setState(() => _appFocused = false);
+      } else {
+        _appFocused = false;
+      }
       _clearAllStickyModifiers();
+      _releaseDesktopPressedButtons();
       widget.session.releaseAllKeys();
     } else if (state == AppLifecycleState.resumed) {
+      if (!_appFocused && mounted) {
+        setState(() => _appFocused = true);
+      } else {
+        _appFocused = true;
+      }
       widget.session.requestKeyframe();
     }
   }
@@ -820,137 +850,150 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     final p = QlinkPalette.of(context);
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      resizeToAvoidBottomInset: false,
-      body: SafeArea(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // 1. Video Canvas + Touch/Trackpad/Desktop Mouse Layer
-            Positioned.fill(
-              child: _isDesktop
-                  ? Listener(
-                      behavior: HitTestBehavior.opaque,
-                      onPointerHover: _handleDesktopHover,
-                      onPointerDown: _handleDesktopPointerDown,
-                      onPointerMove: _handleDesktopPointerMove,
-                      onPointerUp: _handleDesktopPointerUpOrCancel,
-                      onPointerCancel: _handleDesktopPointerUpOrCancel,
-                      onPointerSignal: _handleDesktopPointerSignal,
-                      child: InteractiveViewer(
-                        transformationController: _transformCtrl,
-                        constrained: !_nativePixelMode,
-                        minScale: _nativePixelMode ? 0.25 : 1.0,
-                        maxScale: 5.0,
-                        panEnabled: !_desktopInputEnabled || _nativePixelMode,
-                        scaleEnabled: true,
-                        child: Center(
-                          child: ValueListenableBuilder<Size>(
-                            valueListenable: widget.session.videoSize,
-                            builder: (_, sz, _) {
-                              final aspect = (sz.width > 0 && sz.height > 0)
-                                  ? (sz.width / sz.height)
-                                  : (16.0 / 9.0);
-                              final dpr = MediaQuery.devicePixelRatioOf(context);
-                              final rawVideo = widget.session.textureId >= 0
-                                  ? Texture(
-                                      textureId: widget.session.textureId,
-                                      filterQuality: _nativePixelMode
-                                          ? FilterQuality.none
-                                          : FilterQuality.medium,
-                                    )
-                                  : const ColoredBox(color: Color(0xFF0F172A));
-                              if (_nativePixelMode &&
-                                  sz.width > 0 &&
-                                  sz.height > 0 &&
-                                  dpr > 0) {
-                                return SizedBox(
-                                  key: _textureKey,
-                                  width: sz.width / dpr,
-                                  height: sz.height / dpr,
-                                  child: rawVideo,
-                                );
-                              }
-                              return AspectRatio(
-                                key: _textureKey,
-                                aspectRatio: aspect,
-                                child: rawVideo,
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    )
-                  : Listener(
-                      onPointerDown: _handlePointerDown,
-                      onPointerMove: _handlePointerMove,
-                      onPointerUp: _handlePointerUpOrCancel,
-                      onPointerCancel: _handlePointerUpOrCancel,
-                      child: InteractiveViewer(
-                        transformationController: _transformCtrl,
-                        minScale: 1.0,
-                        maxScale: 5.0,
-                        panEnabled: _touchMode == TouchControlMode.direct,
-                        scaleEnabled: _touchMode == TouchControlMode.direct,
-                        child: Center(
-                          child: ValueListenableBuilder<Size>(
-                            valueListenable: widget.session.videoSize,
-                            builder: (_, sz, _) {
-                              final aspect = (sz.width > 0 && sz.height > 0)
-                                  ? (sz.width / sz.height)
-                                  : (16.0 / 9.0);
-                              Widget videoWidget = AspectRatio(
-                                key: _textureKey,
-                                aspectRatio: aspect,
-                                child: widget.session.textureId >= 0
-                                    ? Texture(
-                                        textureId: widget.session.textureId,
-                                        filterQuality: FilterQuality.low,
-                                      )
-                                    : const ColoredBox(color: Color(0xFF0F172A)),
-                              );
+    final videoCanvas = Positioned.fill(
+      child: _isDesktop
+          ? Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerHover: _handleDesktopHover,
+              onPointerDown: _handleDesktopPointerDown,
+              onPointerMove: _handleDesktopPointerMove,
+              onPointerUp: _handleDesktopPointerUpOrCancel,
+              onPointerCancel: _handleDesktopPointerUpOrCancel,
+              onPointerSignal: _handleDesktopPointerSignal,
+              child: InteractiveViewer(
+                transformationController: _transformCtrl,
+                constrained: !_nativePixelMode,
+                minScale: _nativePixelMode ? 0.25 : 1.0,
+                maxScale: 5.0,
+                panEnabled: !_desktopInputEnabled || _nativePixelMode,
+                scaleEnabled: true,
+                child: Center(
+                  child: ValueListenableBuilder<Size>(
+                    valueListenable: widget.session.videoSize,
+                    builder: (_, sz, _) {
+                      final aspect = (sz.width > 0 && sz.height > 0)
+                          ? (sz.width / sz.height)
+                          : (16.0 / 9.0);
+                      final dpr = MediaQuery.devicePixelRatioOf(context);
+                      final rawVideo = widget.session.textureId >= 0
+                          ? Texture(
+                              textureId: widget.session.textureId,
+                              filterQuality: _nativePixelMode
+                                  ? FilterQuality.none
+                                  : FilterQuality.medium,
+                            )
+                          : const ColoredBox(color: Color(0xFF0F172A));
+                      final videoWithCursor = ListenableBuilder(
+                        listenable: Listenable.merge([
+                          widget.session.connected,
+                          widget.session.errorMessage,
+                          widget.session.codecLabel,
+                          widget.session.telemetry,
+                        ]),
+                        builder: (_, child) {
+                          final cursor = _shouldHideLocalCursor
+                              ? SystemMouseCursors.none
+                              : (_desktopInputEnabled
+                                  ? SystemMouseCursors.basic
+                                  : SystemMouseCursors.grab);
+                          return MouseRegion(
+                            key: const ValueKey('desktop_video_mouse_region'),
+                            cursor: cursor,
+                            child: child,
+                          );
+                        },
+                        child: rawVideo,
+                      );
+                      if (_nativePixelMode &&
+                          sz.width > 0 &&
+                          sz.height > 0 &&
+                          dpr > 0) {
+                        return SizedBox(
+                          key: _textureKey,
+                          width: sz.width / dpr,
+                          height: sz.height / dpr,
+                          child: videoWithCursor,
+                        );
+                      }
+                      return AspectRatio(
+                        key: _textureKey,
+                        aspectRatio: aspect,
+                        child: videoWithCursor,
+                      );
+                    },
+                  ),
+                ),
+              ),
+            )
+          : Listener(
+              onPointerDown: _handlePointerDown,
+              onPointerMove: _handlePointerMove,
+              onPointerUp: _handlePointerUpOrCancel,
+              onPointerCancel: _handlePointerUpOrCancel,
+              child: InteractiveViewer(
+                transformationController: _transformCtrl,
+                minScale: 1.0,
+                maxScale: 5.0,
+                panEnabled: _touchMode == TouchControlMode.direct,
+                scaleEnabled: _touchMode == TouchControlMode.direct,
+                child: Center(
+                  child: ValueListenableBuilder<Size>(
+                    valueListenable: widget.session.videoSize,
+                    builder: (_, sz, _) {
+                      final aspect = (sz.width > 0 && sz.height > 0)
+                          ? (sz.width / sz.height)
+                          : (16.0 / 9.0);
+                      Widget videoWidget = AspectRatio(
+                        key: _textureKey,
+                        aspectRatio: aspect,
+                        child: widget.session.textureId >= 0
+                            ? Texture(
+                                textureId: widget.session.textureId,
+                                filterQuality: FilterQuality.low,
+                              )
+                            : const ColoredBox(color: Color(0xFF0F172A)),
+                      );
 
-                              if (_touchMode == TouchControlMode.direct) {
-                                videoWidget = GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTapUp: (details) {
-                                    final pt = _mapDirectToVideo(details.localPosition);
-                                    if (pt != null) {
-                                      widget.session.sendMouseMove(
-                                        pt.$1,
-                                        pt.$2,
-                                        relative: false,
-                                      );
-                                      widget.session.sendMouseButton(0, true);
-                                      widget.session.sendMouseButton(0, false);
-                                    }
-                                  },
-                                  onLongPressStart: (details) {
-                                    final pt = _mapDirectToVideo(details.localPosition);
-                                    if (pt != null) {
-                                      widget.session.sendMouseMove(
-                                        pt.$1,
-                                        pt.$2,
-                                        relative: false,
-                                      );
-                                      widget.session.sendMouseButton(2, true);
-                                      widget.session.sendMouseButton(2, false);
-                                    }
-                                  },
-                                  child: videoWidget,
-                                );
-                              }
-                              return videoWidget;
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
+                      if (_touchMode == TouchControlMode.direct) {
+                        videoWidget = GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTapUp: (details) {
+                            final pt = _mapDirectToVideo(details.localPosition);
+                            if (pt != null) {
+                              widget.session.sendMouseMove(
+                                pt.$1,
+                                pt.$2,
+                                relative: false,
+                              );
+                              widget.session.sendMouseButton(0, true);
+                              widget.session.sendMouseButton(0, false);
+                            }
+                          },
+                          onLongPressStart: (details) {
+                            final pt = _mapDirectToVideo(details.localPosition);
+                            if (pt != null) {
+                              widget.session.sendMouseMove(
+                                pt.$1,
+                                pt.$2,
+                                relative: false,
+                              );
+                              widget.session.sendMouseButton(2, true);
+                              widget.session.sendMouseButton(2, false);
+                            }
+                          },
+                          child: videoWidget,
+                        );
+                      }
+                      return videoWidget;
+                    },
+                  ),
+                ),
+              ),
             ),
+    );
 
-            // 2. Waiting / Connecting / Diagnostic Error Overlay before first video frame
-            ValueListenableBuilder<String?>(
+    // 2. Waiting / Connecting / Diagnostic Error Overlay before first video frame
+    final statusOverlay = ValueListenableBuilder<String?>(
               valueListenable: widget.session.errorMessage,
               builder: (_, errMsg, _) {
                 return ValueListenableBuilder<bool>(
@@ -1164,9 +1207,50 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                   },
                 );
               },
-            ),
+            );
 
-            // 3. Top Floating HUD Bar
+    if (_isDesktop) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        resizeToAvoidBottomInset: false,
+        body: Column(
+          children: [
+            if (_hudVisible) _buildTopHud(s, p),
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  videoCanvas,
+                  statusOverlay,
+                  if (!_hudVisible)
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: _buildDesktopHudRestoreHandle(s),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: Colors.black,
+      resizeToAvoidBottomInset: false,
+      body: SafeArea(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            videoCanvas,
+            statusOverlay,
+
+            // 3. Top Floating HUD Bar (Mobile)
             if (_hudVisible)
               Positioned(
                 top: 8,
@@ -1186,43 +1270,98 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
               ),
 
             // 4. Docked PC Shortcut Toolbar + Optional Full Virtual Keyboard (Mobile only)
-            if (!_isDesktop)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: bottomInset,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_shortcutBarPinned || _imeOpen) _buildShortcutToolbar(p),
-                    if (_virtualKeyboardOpen) _buildVirtualPcKeyboard(p),
-                  ],
-                ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: bottomInset,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_shortcutBarPinned || _imeOpen) _buildShortcutToolbar(p),
+                  if (_virtualKeyboardOpen) _buildVirtualPcKeyboard(p),
+                ],
               ),
+            ),
           ],
         ),
       ),
     );
   }
 
+  Widget _buildDesktopHudRestoreHandle(AppLocalizations s) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      child: Tooltip(
+        message: s.tooltipShowHud,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            key: const ValueKey('desktop_hud_restore_handle'),
+            onTap: () => setState(() => _hudVisible = true),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+              decoration: BoxDecoration(
+                color: const Color(0xCC0F172A),
+                borderRadius: const BorderRadius.vertical(
+                  bottom: Radius.circular(8),
+                ),
+                border: Border(
+                  left: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+                  right: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+                  bottom: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+                ),
+              ),
+              child: const Icon(
+                Icons.keyboard_arrow_down_rounded,
+                color: Colors.white70,
+                size: 16,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTopHud(AppLocalizations s, QlinkPalette p) {
+    final desktopIconConstraints = _isDesktop
+        ? const BoxConstraints(minWidth: 28, minHeight: 28)
+        : null;
+    final desktopIconPadding = _isDesktop ? EdgeInsets.zero : null;
+
     return Listener(
       behavior: HitTestBehavior.opaque,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: const Color(0xCC0F172A),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-        ),
+        key: _isDesktop ? const ValueKey('desktop_docked_hud') : null,
+        width: _isDesktop ? double.infinity : null,
+        padding: _isDesktop
+            ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
+            : const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: _isDesktop
+            ? BoxDecoration(
+                color: const Color(0xFF0F172A),
+                border: Border(
+                  bottom: BorderSide(
+                    color: Colors.white.withValues(alpha: 0.10),
+                  ),
+                ),
+              )
+            : BoxDecoration(
+                color: const Color(0xCC0F172A),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+              ),
         child: Row(
           children: [
             IconButton(
               visualDensity: VisualDensity.compact,
+              constraints: desktopIconConstraints,
+              padding: desktopIconPadding,
               onPressed: _requestClose,
-              icon: const Icon(Icons.close_rounded, color: Colors.white, size: 20),
+              icon: const Icon(Icons.close_rounded, color: Colors.white, size: 18),
               tooltip: s.btnStopControl,
             ),
+            if (_isDesktop) const SizedBox(width: 4),
             Expanded(
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
@@ -1440,6 +1579,8 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
             ],
             IconButton(
               visualDensity: VisualDensity.compact,
+              constraints: desktopIconConstraints,
+              padding: desktopIconPadding,
               onPressed: () => showAppLogDialog(context),
               icon: const Icon(
                 Icons.article_outlined,
@@ -1450,6 +1591,8 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
             ),
             IconButton(
               visualDensity: VisualDensity.compact,
+              constraints: desktopIconConstraints,
+              padding: desktopIconPadding,
               onPressed: () => setState(() => _hudVisible = false),
               icon: const Icon(
                 Icons.visibility_off_outlined,

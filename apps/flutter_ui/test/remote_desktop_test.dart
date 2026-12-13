@@ -539,4 +539,95 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'Desktop mode hides local cursor over active video, restores on pause/error/unfocus, and docks HUD flush at top with zero gap',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fake = FakeRemoteControlSession();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildQlinkTheme(Brightness.light),
+          locale: const Locale('zh', 'CN'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: qlinkSupportedLocales,
+          home: RemoteDesktopPage(
+            session: fake,
+            title: 'macmini',
+            initialPeerOs: 'macos',
+            desktopMode: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Docked HUD is flush at top/left/right with zero outer gap and sits above video.
+      final hudFinder = find.byKey(const ValueKey('desktop_docked_hud'));
+      expect(hudFinder, findsOneWidget);
+      final hudRect = tester.getRect(hudFinder);
+      expect(hudRect.top, 0.0);
+      expect(hudRect.left, 0.0);
+      expect(hudRect.right, 1280.0);
+
+      final videoRegionFinder = find.byKey(
+        const ValueKey('desktop_video_mouse_region'),
+      );
+      expect(videoRegionFinder, findsOneWidget);
+      final videoRect = tester.getRect(videoRegionFinder);
+      expect(videoRect.top, greaterThanOrEqualTo(hudRect.bottom));
+
+      // 2. Local cursor is hidden when stream is ready and desktop input is enabled.
+      MouseRegion videoMouseRegion() =>
+          tester.widget<MouseRegion>(videoRegionFinder);
+      expect(videoMouseRegion().cursor, SystemMouseCursors.none);
+
+      // 3. Disabling desktop input restores local cursor (grab for pan/zoom).
+      await tester.tap(find.text('键鼠'));
+      await tester.pump();
+      expect(videoMouseRegion().cursor, SystemMouseCursors.grab);
+
+      // Re-enable desktop input -> cursor hides again.
+      await tester.tap(find.text('键鼠'));
+      await tester.pump();
+      expect(videoMouseRegion().cursor, SystemMouseCursors.none);
+
+      // 4. Error state restores basic local cursor.
+      fake.errorMessage.value = '连接中断';
+      await tester.pump();
+      expect(videoMouseRegion().cursor, SystemMouseCursors.basic);
+
+      fake.errorMessage.value = null;
+      await tester.pump();
+      expect(videoMouseRegion().cursor, SystemMouseCursors.none);
+
+      // 5. Window losing focus restores basic local cursor; resuming hides it again.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(videoMouseRegion().cursor, SystemMouseCursors.basic);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(videoMouseRegion().cursor, SystemMouseCursors.none);
+
+      // 6. Hiding HUD shows a flush top=0 restore handle; tapping it restores HUD.
+      await tester.tap(find.byIcon(Icons.visibility_off_outlined));
+      await tester.pump();
+      expect(hudFinder, findsNothing);
+
+      final handleFinder = find.byKey(
+        const ValueKey('desktop_hud_restore_handle'),
+      );
+      expect(handleFinder, findsOneWidget);
+      expect(tester.getRect(handleFinder).top, 0.0);
+
+      await tester.tap(handleFinder);
+      await tester.pump();
+      expect(hudFinder, findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

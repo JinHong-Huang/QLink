@@ -556,7 +556,7 @@ async fn run_remote_session(
     };
 
     // 6. Control stats / error reader
-    let stats_task = {
+    let mut stats_task = {
         let s = sess.clone();
         let st = stats.clone();
         let cb = callbacks.clone();
@@ -666,16 +666,23 @@ async fn run_remote_session(
         })
     };
 
+    let mut stats_finished = false;
     let reason = tokio::select! {
         _ = stop_rx.changed() => "user_stopped".to_string(),
-        res = stats_task => match res {
-            Ok(r) if !r.trim().is_empty() => r,
-            Ok(_) => "remote_disconnected".to_string(),
-            Err(e) => format!("remote_stats_task_error: {e}"),
+        res = &mut stats_task => {
+            stats_finished = true;
+            match res {
+                Ok(r) if !r.trim().is_empty() => r,
+                Ok(_) => "remote_disconnected".to_string(),
+                Err(e) => format!("remote_stats_task_error: {e}"),
+            }
         },
     };
 
     *live_quic.write() = None;
+    if !stats_finished {
+        stats_task.abort();
+    }
     let stop_msg = ControlMsg::RemoteDesktopStop {
         session_id: session_id.clone(),
     };
@@ -691,6 +698,16 @@ async fn run_remote_session(
     policy_task.abort();
     input_task.abort();
     sess.close("control_done");
+    // Wait for every spawned task to finish before returning so `callbacks.on_closed`
+    // is strictly the final callback and never races with in-flight media/error callbacks.
+    if !stats_finished {
+        let _ = stats_task.await;
+    }
+    let _ = dgram_task.await;
+    let _ = uni_task.await;
+    let _ = kf_task.await;
+    let _ = policy_task.await;
+    let _ = input_task.await;
     Ok(reason)
 }
 

@@ -29,7 +29,7 @@ flutter-test:
 	cd apps/flutter_ui && flutter analyze && flutter test
 
 flutter-run: release
-	cd apps/flutter_ui && flutter run
+	cd apps/flutter_ui && flutter run -d macos
 
 run-rendezvous:
 	cargo run --bin qlink-rendezvous -- --bind 0.0.0.0:21115
