@@ -117,6 +117,11 @@ class FakeRemoteControlSession implements RemoteControlSession {
   }
 
   @override
+  void setDecoderMode(String mode) {
+    events.add('decoder:$mode');
+  }
+
+  @override
   void requestKeyframe() {
     events.add('keyframe');
   }
@@ -479,6 +484,8 @@ void main() {
         targetsCount: 1,
         framesSent: 120,
         bytesPerSec: 3500000,
+        frameDropPct: 2.5,
+        framesDropped: 3,
       );
 
       await tester.pumpWidget(
@@ -502,8 +509,16 @@ void main() {
       expect(find.text('2K'), findsOneWidget);
       expect(find.text('60 fps'), findsOneWidget);
       expect(find.text('2 ms'), findsOneWidget);
+      expect(find.text('丢帧 2.5%'), findsOneWidget);
       expect(find.text('3.3 MB/s'), findsOneWidget);
       expect(find.text('HEVC 硬解'), findsOneWidget);
+
+      final parsed = LiveTelemetry.tryParse(
+        '{"session_id":"s1","rtt_ms":3,"actual_fps":60,"target_fps":60,"width":1920,"height":1080,"quality":85,"last_frame_kb":12,"strategy_label":"1080P","auto_fps":false,"auto_clarity":false,"auto_quality":false,"policy_fps":60,"policy_width":1920,"policy_quality":85,"transport_label":"QUIC","targets_count":1,"frames_sent":100,"frame_drop_pct":1.8,"frames_dropped":4}',
+      );
+      expect(parsed, isNotNull);
+      expect(parsed!.frameDropPct, 1.8);
+      expect(parsed.framesDropped, 4);
 
       final payload = ToolWindowPayload(
         kind: ToolWindowKind.remoteDesktop,
@@ -626,6 +641,25 @@ void main() {
       await tester.tap(handleFinder);
       await tester.pump();
       expect(hudFinder, findsOneWidget);
+
+      // 7. Clicking HUD codec chip opens strategy sheet with codec & decoder selectors.
+      await tester.tap(find.text('HEVC 硬解'));
+      await tester.pumpAndSettle();
+      expect(find.text('编解码方式'), findsOneWidget);
+      expect(find.text('H.264'), findsOneWidget);
+      expect(find.text('强制软解'), findsOneWidget);
+
+      fake.events.clear();
+      await tester.tap(find.text('H.264'));
+      await tester.pump();
+      expect(fake.events.contains('policy:null,null,null,null,h264'), isTrue);
+      expect(fake.events.contains('keyframe'), isTrue);
+
+      fake.events.clear();
+      await tester.tap(find.text('强制软解'));
+      await tester.pump();
+      expect(fake.events.contains('decoder:software'), isTrue);
+      expect(fake.events.contains('keyframe'), isTrue);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },

@@ -717,6 +717,8 @@ async fn handle_session(
                         frames_sent: 0,
                         bytes_per_sec,
                         total_bytes,
+                        frame_drop_pct: 0.0,
+                        frames_dropped: 0,
                     };
                     ctrl_viewer.update_telemetry(&tel);
                 }

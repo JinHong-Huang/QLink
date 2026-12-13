@@ -73,6 +73,8 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
 
   late int _fps;
   late int _width;
+  String _codecChoice = 'auto';
+  String _decoderMode = 'auto';
 
   // Sticky modifier latches
   ModifierLatch _ctrlLatch = ModifierLatch.off;
@@ -750,6 +752,18 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     );
   }
 
+  void _applyCodecChoice(String codec) {
+    setState(() => _codecChoice = codec);
+    widget.session.sendPolicy(codec: codec);
+    widget.session.requestKeyframe();
+  }
+
+  void _applyDecoderMode(String mode) {
+    setState(() => _decoderMode = mode);
+    widget.session.setDecoderMode(mode);
+    widget.session.requestKeyframe();
+  }
+
   Future<void> _openStrategySheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -759,75 +773,178 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
-            child: ValueListenableBuilder<LiveTelemetry?>(
-              valueListenable: widget.session.telemetry,
-              builder: (_, tel, _) {
-                return SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+        final isZh = Localizations.localeOf(ctx).languageCode == 'zh';
+        final pal = QlinkPalette.of(ctx);
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+                child: ValueListenableBuilder<LiveTelemetry?>(
+                  valueListenable: widget.session.telemetry,
+                  builder: (_, tel, _) {
+                    return SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '实时画质与帧率策略',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              color: QlinkPalette.of(context).inkPrimary,
+                          Row(
+                            children: [
+                              Text(
+                                isZh ? '实时画质与解码策略' : 'Video & Decoder Strategy',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.inkPrimary,
+                                ),
+                              ),
+                              const Spacer(),
+                              TextButton.icon(
+                                onPressed: () => widget.session.requestKeyframe(),
+                                icon: const Icon(Icons.refresh_rounded, size: 16),
+                                label: Text(isZh ? '刷新关键帧' : 'Keyframe'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          QLiveStrategyPanel(
+                            active: true,
+                            telemetry: tel,
+                            fps: _fps,
+                            width: _width,
+                            onPreset: (p) {
+                              _applyPolicy(preset: p);
+                              setSheetState(() {});
+                            },
+                            onFpsChanged: (v) {
+                              _applyPolicy(fps: v);
+                              setSheetState(() {});
+                            },
+                            onWidthChanged: (v) {
+                              _applyPolicy(
+                                maxWidth: v,
+                                quality: _defaultQualityForWidth(v),
+                              );
+                              setSheetState(() {});
+                            },
+                          ),
+                          const SizedBox(height: 14),
+                          Divider(height: 1, color: pal.border),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Icon(Icons.memory_rounded, size: 15, color: pal.brand),
+                              const SizedBox(width: 6),
+                              Text(
+                                isZh ? '编解码方式' : 'Codec & Decoder',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.inkPrimary,
+                                ),
+                              ),
+                              const Spacer(),
+                              ValueListenableBuilder<String>(
+                                valueListenable: widget.session.codecLabel,
+                                builder: (_, lbl, _) => Text(
+                                  isZh ? '当前：$lbl' : 'Active: $lbl',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: pal.inkSecondary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final opt in [
+                                ('auto', isZh ? '自动' : 'Auto'),
+                                ('hevc', 'HEVC'),
+                                ('h264', 'H.264'),
+                                ('jpeg', 'JPEG'),
+                              ])
+                                ChoiceChip(
+                                  label: Text(opt.$2),
+                                  selected: _codecChoice == opt.$1,
+                                  onSelected: (selected) {
+                                    if (!selected) return;
+                                    _applyCodecChoice(opt.$1);
+                                    setSheetState(() {});
+                                  },
+                                ),
+                            ],
+                          ),
+                          if (_isDesktop) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Text(
+                                  isZh ? '解码引擎' : 'Decoder',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: pal.inkSecondary,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    for (final opt in [
+                                      ('auto', isZh ? '硬解优先' : 'Hardware'),
+                                      ('software', isZh ? '强制软解' : 'Software'),
+                                    ])
+                                      ChoiceChip(
+                                        label: Text(opt.$2),
+                                        selected: _decoderMode == opt.$1,
+                                        onSelected: (selected) {
+                                          if (!selected) return;
+                                          _applyDecoderMode(opt.$1);
+                                          setSheetState(() {});
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ],
                             ),
-                          ),
-                          const Spacer(),
-                          TextButton.icon(
-                            onPressed: () => widget.session.requestKeyframe(),
-                            icon: const Icon(Icons.refresh_rounded, size: 16),
-                            label: const Text('刷新关键帧'),
-                          ),
+                          ],
+                          if (!_isDesktop) ...[
+                            const SizedBox(height: 14),
+                            Row(
+                              children: [
+                                const Text('触控板灵敏度', style: TextStyle(fontSize: 13)),
+                                Expanded(
+                                  child: Slider(
+                                    value: _trackpadSensitivity,
+                                    min: 0.6,
+                                    max: 3.2,
+                                    divisions: 13,
+                                    label:
+                                        '${_trackpadSensitivity.toStringAsFixed(1)}x',
+                                    onChanged: (v) {
+                                      setState(() => _trackpadSensitivity = v);
+                                      setSheetState(() {});
+                                    },
+                                  ),
+                                ),
+                                Text('${_trackpadSensitivity.toStringAsFixed(1)}x'),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
-                      const SizedBox(height: 10),
-                      QLiveStrategyPanel(
-                        active: true,
-                        telemetry: tel,
-                        fps: _fps,
-                        width: _width,
-                        onPreset: (p) => _applyPolicy(preset: p),
-                        onFpsChanged: (v) => _applyPolicy(fps: v),
-                        onWidthChanged: (v) => _applyPolicy(
-                          maxWidth: v,
-                          quality: _defaultQualityForWidth(v),
-                        ),
-                      ),
-                      if (!_isDesktop) ...[
-                        const SizedBox(height: 14),
-                        Row(
-                          children: [
-                            const Text('触控板灵敏度', style: TextStyle(fontSize: 13)),
-                            Expanded(
-                              child: Slider(
-                                value: _trackpadSensitivity,
-                                min: 0.6,
-                                max: 3.2,
-                                divisions: 13,
-                                label: '${_trackpadSensitivity.toStringAsFixed(1)}x',
-                                onChanged: (v) {
-                                  setState(() => _trackpadSensitivity = v);
-                                },
-                              ),
-                            ),
-                            Text('${_trackpadSensitivity.toStringAsFixed(1)}x'),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                );
-              },
-            ),
-          ),
+                    );
+                  },
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -1412,6 +1529,8 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                             final fps = tel?.actualFps ?? 0.0;
                             final rtt = tel?.rttMs ?? 0;
                             final bps = tel?.bytesPerSec ?? 0;
+                            final dropPct = tel?.frameDropPct ?? 0.0;
+                            final droppedTotal = tel?.framesDropped ?? 0;
                             final effW = (tel != null && tel.width > 0)
                                 ? tel.width
                                 : sz.width.round();
@@ -1431,6 +1550,20 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                                 : (rtt <= 80
                                     ? const Color(0xFFFBBF24)
                                     : const Color(0xFFF87171));
+                            final dropColor = dropPct <= 1.0
+                                ? const Color(0xFF34D399)
+                                : (dropPct <= 5.0
+                                    ? const Color(0xFFFBBF24)
+                                    : const Color(0xFFF87171));
+                            final isZh =
+                                Localizations.localeOf(context).languageCode ==
+                                    'zh';
+                            final dropText = isZh
+                                ? '丢帧 ${dropPct.toStringAsFixed(1)}%'
+                                : 'Drop ${dropPct.toStringAsFixed(1)}%';
+                            final dropTooltip = isZh
+                                ? '近 5 秒丢帧率 ${dropPct.toStringAsFixed(1)}% · 累计丢帧 $droppedTotal'
+                                : '5s frame drop ${dropPct.toStringAsFixed(1)}% · total $droppedTotal';
 
                             return Row(
                               mainAxisSize: MainAxisSize.min,
@@ -1456,6 +1589,14 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                                   color: rttColor,
                                 ),
                                 const SizedBox(width: 6),
+                                Tooltip(
+                                  message: dropTooltip,
+                                  child: _hudChip(
+                                    dropText,
+                                    color: dropColor,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
                                 _hudChip(
                                   formatByteRate(bps),
                                   color: const Color(0xFF38BDF8),
@@ -1469,7 +1610,18 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                     const SizedBox(width: 6),
                     ValueListenableBuilder<String>(
                       valueListenable: widget.session.codecLabel,
-                      builder: (_, lbl, _) => _hudChip(lbl),
+                      builder: (_, lbl, _) {
+                        final isZh =
+                            Localizations.localeOf(context).languageCode ==
+                                'zh';
+                        return Tooltip(
+                          message: isZh ? '点击切换编解码方式' : 'Switch codec & decoder',
+                          child: _hudChip(
+                            lbl,
+                            onTap: _openStrategySheet,
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ),

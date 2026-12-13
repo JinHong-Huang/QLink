@@ -9,7 +9,7 @@ mod android_jni;
 #[cfg(not(target_os = "android"))]
 mod c_api;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -247,9 +247,16 @@ impl SessionManager {
     }
 }
 
+const DROP_STATS_WINDOW: Duration = Duration::from_secs(5);
+
 struct MediaStats {
     started_at: Instant,
     frames_received: u64,
+    frames_dropped: u64,
+    last_frame_id: Option<u32>,
+    drop_window: VecDeque<(Instant, u64)>,
+    win_5s_dropped: u64,
+    frame_drop_pct: f32,
     win_start: Instant,
     win_frames: u64,
     win_bytes: u64,
@@ -263,10 +270,18 @@ struct MediaStats {
 
 impl MediaStats {
     fn new() -> Self {
-        let now = Instant::now();
+        Self::new_at(Instant::now())
+    }
+
+    fn new_at(now: Instant) -> Self {
         Self {
             started_at: now,
             frames_received: 0,
+            frames_dropped: 0,
+            last_frame_id: None,
+            drop_window: VecDeque::new(),
+            win_5s_dropped: 0,
+            frame_drop_pct: 0.0,
             win_start: now,
             win_frames: 0,
             win_bytes: 0,
@@ -279,8 +294,66 @@ impl MediaStats {
         }
     }
 
-    fn record_frame(&mut self, wire_len: u64, width: u32, height: u32) -> u32 {
+    fn prune_drop_window(&mut self, now: Instant) {
+        while let Some(&(ts, dropped)) = self.drop_window.front() {
+            if now.saturating_duration_since(ts) > DROP_STATS_WINDOW {
+                self.drop_window.pop_front();
+                self.win_5s_dropped = self.win_5s_dropped.saturating_sub(dropped);
+            } else {
+                break;
+            }
+        }
+        let received = self.drop_window.len() as u64;
+        let expected = received.saturating_add(self.win_5s_dropped);
+        self.frame_drop_pct = if expected == 0 {
+            0.0
+        } else {
+            (((self.win_5s_dropped as f64) * 100.0 / (expected as f64)) * 10.0).round() as f32
+                / 10.0
+        };
+    }
+
+    fn record_frame(&mut self, frame_id: u32, wire_len: u64, width: u32, height: u32) -> u32 {
+        self.record_frame_at(Instant::now(), frame_id, wire_len, width, height)
+    }
+
+    fn record_frame_at(
+        &mut self,
+        now: Instant,
+        frame_id: u32,
+        wire_len: u64,
+        width: u32,
+        height: u32,
+    ) -> u32 {
+        let mut dropped_gap = 0u64;
+        if frame_id > 0 {
+            match self.last_frame_id {
+                None => {
+                    self.last_frame_id = Some(frame_id);
+                }
+                Some(prev) if frame_id > prev => {
+                    let gap = u64::from(frame_id - prev - 1);
+                    // Guard against synthetic huge jumps (e.g. stream restart/wrap)
+                    if gap <= 1000 {
+                        dropped_gap = gap;
+                    }
+                    self.last_frame_id = Some(frame_id);
+                }
+                Some(prev) => {
+                    // Out-of-order late packet: ignore for drop calculation.
+                    // If frame_id restarted far below prev (new stream), reset baseline.
+                    if prev.saturating_sub(frame_id) > 100 {
+                        self.last_frame_id = Some(frame_id);
+                    }
+                }
+            }
+        }
         self.frames_received += 1;
+        self.frames_dropped = self.frames_dropped.saturating_add(dropped_gap);
+        self.drop_window.push_back((now, dropped_gap));
+        self.win_5s_dropped = self.win_5s_dropped.saturating_add(dropped_gap);
+        self.prune_drop_window(now);
+
         self.total_bytes = self.total_bytes.saturating_add(wire_len);
         self.last_frame_kb = (wire_len / 1024) as u32;
         if width > 0 && height > 0 {
@@ -289,7 +362,7 @@ impl MediaStats {
         }
         self.win_frames += 1;
         self.win_bytes = self.win_bytes.saturating_add(wire_len);
-        let elapsed = self.win_start.elapsed().as_secs_f32();
+        let elapsed = now.saturating_duration_since(self.win_start).as_secs_f32();
         if elapsed >= 0.45 {
             self.fps = (self.win_frames as f32) / elapsed;
             let inst_bps = (self.win_bytes as f64) / f64::from(elapsed);
@@ -300,21 +373,29 @@ impl MediaStats {
             };
             self.win_frames = 0;
             self.win_bytes = 0;
-            self.win_start = Instant::now();
+            self.win_start = now;
         }
-        self.started_at.elapsed().as_millis() as u32
+        now.saturating_duration_since(self.started_at).as_millis() as u32
     }
 
     fn tick_idle(&mut self) {
-        if self.win_frames == 0 && self.win_start.elapsed() >= Duration::from_millis(1200) {
+        self.tick_idle_at(Instant::now());
+    }
+
+    fn tick_idle_at(&mut self, now: Instant) {
+        self.prune_drop_window(now);
+        if self.win_frames == 0
+            && now.saturating_duration_since(self.win_start) >= Duration::from_millis(1200)
+        {
             self.fps = 0.0;
             self.bytes_per_sec = 0;
-            self.win_start = Instant::now();
+            self.win_start = now;
         }
     }
 }
 
 fn handle_incoming_media_frame(
+    frame_id: u32,
     raw: Bytes,
     stats: &Mutex<MediaStats>,
     callbacks: &dyn SessionCallbacks,
@@ -323,7 +404,7 @@ fn handle_incoming_media_frame(
     let dec = unpack_media_payload(raw);
     let ts_ms = {
         let mut st = stats.lock();
-        let fallback_ts = st.record_frame(wire_len, dec.width, dec.height);
+        let fallback_ts = st.record_frame(frame_id, wire_len, dec.width, dec.height);
         if dec.timestamp_ms > 0 {
             dec.timestamp_ms
         } else {
@@ -461,7 +542,7 @@ async fn run_remote_session(
             while let Ok((kind, payload)) = s.recv_datagram_typed().await {
                 if kind == DatagramKind::MediaChunk {
                     if let Some(frame) = reasm.push(&payload) {
-                        handle_incoming_media_frame(frame.payload, &st, cb.as_ref());
+                        handle_incoming_media_frame(frame.frame_id, frame.payload, &st, cb.as_ref());
                     }
                 }
             }
@@ -475,8 +556,8 @@ async fn run_remote_session(
         let cb = callbacks.clone();
         tokio::spawn(async move {
             let _ = s
-                .run_media_unistream_loop(move |_fid, _tag, payload| {
-                    handle_incoming_media_frame(payload, &st, cb.as_ref());
+                .run_media_unistream_loop(move |fid, _tag, payload| {
+                    handle_incoming_media_frame(fid, payload, &st, cb.as_ref());
                 })
                 .await;
         })
@@ -631,6 +712,8 @@ async fn run_remote_session(
                                 } else {
                                     total_bytes
                                 },
+                                frame_drop_pct: m.frame_drop_pct,
+                                frames_dropped: m.frames_dropped,
                             };
                             if let Ok(j) = serde_json::to_string(&tel) {
                                 cb.on_telemetry(&j);
@@ -944,5 +1027,38 @@ mod tests {
         assert!(!mgr.send_policy_json(999, r#"{"fps":60}"#));
         assert!(!mgr.request_keyframe(999));
         assert!(!mgr.stop_session(999));
+    }
+
+    #[test]
+    fn media_stats_tracks_5s_rolling_frame_drop_rate() {
+        let t0 = Instant::now();
+        let mut st = MediaStats::new_at(t0);
+
+        // Consecutive frames 1..=10 -> 0% drop
+        for i in 1..=10u32 {
+            st.record_frame_at(t0 + Duration::from_millis(u64::from(i) * 16), i, 1024, 1920, 1080);
+        }
+        assert_eq!(st.frames_dropped, 0);
+        assert_eq!(st.frame_drop_pct, 0.0);
+
+        // Jump from 10 to 16 -> 5 dropped frames; window has 11 received + 5 dropped = 16 -> 31.3%
+        st.record_frame_at(t0 + Duration::from_secs(1), 16, 1024, 1920, 1080);
+        assert_eq!(st.frames_dropped, 5);
+        assert!((st.frame_drop_pct - 31.3).abs() < 0.05);
+
+        // Out-of-order late packet (14 < 16) does not add drops or break baseline
+        st.record_frame_at(t0 + Duration::from_secs(2), 14, 1024, 1920, 1080);
+        assert_eq!(st.frames_dropped, 5);
+
+        // After > 5s since the drop event at t0+1s, old drops expire from the 5s window -> 0.0%
+        st.record_frame_at(t0 + Duration::from_secs(7), 17, 1024, 1920, 1080);
+        assert_eq!(st.frames_dropped, 5); // cumulative preserved
+        assert_eq!(st.frame_drop_pct, 0.0); // 5s rolling window back to 0%
+
+        // Idle timeout also prunes expired drops to 0.0%
+        st.record_frame_at(t0 + Duration::from_secs(8), 20, 1024, 1920, 1080);
+        assert!(st.frame_drop_pct > 0.0);
+        st.tick_idle_at(t0 + Duration::from_secs(14));
+        assert_eq!(st.frame_drop_pct, 0.0);
     }
 }

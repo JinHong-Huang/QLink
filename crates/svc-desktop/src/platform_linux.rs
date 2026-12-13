@@ -9,8 +9,8 @@
 
 #![cfg(target_os = "linux")]
 
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
@@ -271,7 +271,7 @@ impl Drop for X11State {
 }
 
 const WAYLAND_PORTAL_PIPEWIRE_SCRIPT: &str = r#"
-import os, sys, struct, signal
+import os, sys, struct, signal, json, threading
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
 def fail(msg):
@@ -293,17 +293,28 @@ if not Gst.ElementFactory.find("pipewiresrc"):
     fail("GStreamer pipewiresrc plugin not installed (install gstreamer1.0-pipewire)")
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-portal = Gio.DBusProxy.new_sync(
+sc_portal = Gio.DBusProxy.new_sync(
     bus, Gio.DBusProxyFlags.NONE, None,
     "org.freedesktop.portal.Desktop",
     "/org/freedesktop/portal/desktop",
     "org.freedesktop.portal.ScreenCast", None
 )
+rd_portal = None
+try:
+    rd_portal = Gio.DBusProxy.new_sync(
+        bus, Gio.DBusProxyFlags.NONE, None,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.RemoteDesktop", None
+    )
+except Exception:
+    rd_portal = None
+
 sender = bus.get_unique_name().lstrip(":").replace(".", "_")
 loop = GLib.MainLoop()
 seq = [0]
 
-def call_portal(method, args_variant, extra_opts=None):
+def call_portal(proxy, method, args_variant, allow_fail=False):
     seq[0] += 1
     token = f"qlink_{os.getpid()}_{seq[0]}"
     req_path = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
@@ -319,10 +330,8 @@ def call_portal(method, args_variant, extra_opts=None):
         "Response", req_path, None, Gio.DBusSignalFlags.NONE, on_resp, None
     )
     tid = GLib.timeout_add_seconds(25, lambda: loop.quit())
-    if extra_opts is not None:
-        extra_opts["handle_token"] = GLib.Variant("s", token)
     try:
-        ret = portal.call_sync(method, args_variant(token), Gio.DBusCallFlags.NONE, -1, None)
+        ret = proxy.call_sync(method, args_variant(token), Gio.DBusCallFlags.NONE, -1, None)
         returned_path = ret.unpack()[0]
         if returned_path != req_path:
             bus.signal_unsubscribe(sub)
@@ -332,61 +341,221 @@ def call_portal(method, args_variant, extra_opts=None):
                 "Response", returned_path, None, Gio.DBusSignalFlags.NONE, on_resp, None
             )
         loop.run()
+    except Exception as e:
+        if allow_fail:
+            return None
+        fail(f"Portal {method} error: {e}")
     finally:
         GLib.source_remove(tid)
         bus.signal_unsubscribe(sub)
     if "code" not in res_box:
-        fail(f"ScreenCast {method} timed out waiting for permission")
+        if allow_fail:
+            return None
+        fail(f"Portal {method} timed out waiting for permission")
     if res_box["code"] != 0:
-        fail(f"ScreenCast {method} denied/failed (code={res_box['code']})")
+        if allow_fail:
+            return None
+        fail(f"Portal {method} denied/failed (code={res_box['code']})")
     return res_box["results"]
 
-r1 = call_portal(
-    "CreateSession",
-    lambda t: GLib.Variant("(a{sv})", ({
-        "handle_token": GLib.Variant("s", t),
-        "session_handle_token": GLib.Variant("s", f"qsess_{os.getpid()}"),
-    },)),
-)
-session_handle = r1["session_handle"]
-
-token_file = os.path.join(os.path.expanduser("~"), ".qlink", "wayland_screencast_token")
-restore_token = ""
-try:
-    if os.path.exists(token_file):
-        with open(token_file, "r", encoding="utf-8") as f:
-            restore_token = f.read().strip()
-except Exception:
-    restore_token = ""
-
-sel_opts = lambda t: GLib.Variant("(oa{sv})", (session_handle, {
-    "handle_token": GLib.Variant("s", t),
-    "types": GLib.Variant("u", 1),  # Monitor
-    "multiple": GLib.Variant("b", False),
-    "cursor_mode": GLib.Variant("u", 2),  # Embedded cursor
-    "persist_mode": GLib.Variant("u", 2),
-    **({"restore_token": GLib.Variant("s", restore_token)} if restore_token else {}),
-}))
-call_portal("SelectSources", sel_opts)
-
-r3 = call_portal(
-    "Start",
-    lambda t: GLib.Variant("(osa{sv})", (session_handle, "", {"handle_token": GLib.Variant("s", t)})),
-)
-streams = r3.get("streams", [])
-if not streams:
-    fail("ScreenCast Start returned zero streams")
-node_id = streams[0][0]
-new_tok = r3.get("restore_token", "")
-if new_tok:
+def read_token(path):
     try:
-        os.makedirs(os.path.dirname(token_file), exist_ok=True)
-        with open(token_file, "w", encoding="utf-8") as f:
-            f.write(new_tok)
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read().strip()
+    except Exception:
+        pass
+    return ""
+
+def save_token(path, tok):
+    if not tok:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(tok)
     except Exception:
         pass
 
-res_fd, fd_list = portal.call_with_unix_fd_list_sync(
+qlink_dir = os.path.join(os.path.expanduser("~"), ".qlink")
+rd_token_file = os.path.join(qlink_dir, "wayland_remotedesktop_token")
+sc_token_file = os.path.join(qlink_dir, "wayland_screencast_token")
+
+session_handle = None
+streams = []
+rd_active = False
+
+# 1. Prefer combined RemoteDesktop + ScreenCast session so Wayland mouse & keyboard work natively.
+if rd_portal is not None:
+    r_sess = call_portal(
+        rd_portal,
+        "CreateSession",
+        lambda t: GLib.Variant("(a{sv})", ({
+            "handle_token": GLib.Variant("s", t),
+            "session_handle_token": GLib.Variant("s", f"qrd_{os.getpid()}"),
+        },)),
+        allow_fail=True,
+    )
+    if r_sess and "session_handle" in r_sess:
+        cand_handle = r_sess["session_handle"]
+        rd_tok = read_token(rd_token_file)
+        r_dev = call_portal(
+            rd_portal,
+            "SelectDevices",
+            lambda t: GLib.Variant("(oa{sv})", (cand_handle, {
+                "handle_token": GLib.Variant("s", t),
+                "types": GLib.Variant("u", 3),  # 1=KEYBOARD | 2=POINTER
+                "persist_mode": GLib.Variant("u", 2),
+                **({"restore_token": GLib.Variant("s", rd_tok)} if rd_tok else {}),
+            })),
+            allow_fail=True,
+        )
+        r_src = None
+        if r_dev is not None:
+            r_src = call_portal(
+                sc_portal,
+                "SelectSources",
+                lambda t: GLib.Variant("(oa{sv})", (cand_handle, {
+                    "handle_token": GLib.Variant("s", t),
+                    "types": GLib.Variant("u", 1),  # Monitor
+                    "multiple": GLib.Variant("b", False),
+                    "cursor_mode": GLib.Variant("u", 2),  # Embedded cursor
+                })),
+                allow_fail=True,
+            )
+        if r_src is not None:
+            r_start = call_portal(
+                rd_portal,
+                "Start",
+                lambda t: GLib.Variant("(osa{sv})", (cand_handle, "", {"handle_token": GLib.Variant("s", t)})),
+                allow_fail=True,
+            )
+            if r_start and r_start.get("streams"):
+                session_handle = cand_handle
+                streams = r_start.get("streams", [])
+                save_token(rd_token_file, r_start.get("restore_token", ""))
+                rd_active = True
+
+# 2. Fallback to ScreenCast-only if RemoteDesktop portal is unavailable on this compositor.
+if not session_handle:
+    r1 = call_portal(
+        sc_portal,
+        "CreateSession",
+        lambda t: GLib.Variant("(a{sv})", ({
+            "handle_token": GLib.Variant("s", t),
+            "session_handle_token": GLib.Variant("s", f"qsess_{os.getpid()}"),
+        },)),
+    )
+    session_handle = r1["session_handle"]
+    sc_tok = read_token(sc_token_file)
+    call_portal(
+        sc_portal,
+        "SelectSources",
+        lambda t: GLib.Variant("(oa{sv})", (session_handle, {
+            "handle_token": GLib.Variant("s", t),
+            "types": GLib.Variant("u", 1),  # Monitor
+            "multiple": GLib.Variant("b", False),
+            "cursor_mode": GLib.Variant("u", 2),  # Embedded cursor
+            "persist_mode": GLib.Variant("u", 2),
+            **({"restore_token": GLib.Variant("s", sc_tok)} if sc_tok else {}),
+        })),
+    )
+    r3 = call_portal(
+        sc_portal,
+        "Start",
+        lambda t: GLib.Variant("(osa{sv})", (session_handle, "", {"handle_token": GLib.Variant("s", t)})),
+    )
+    streams = r3.get("streams", [])
+    if not streams:
+        fail("ScreenCast Start returned zero streams")
+    save_token(sc_token_file, r3.get("restore_token", ""))
+
+node_id = int(streams[0][0])
+stream_props = streams[0][1] if len(streams[0]) > 1 and isinstance(streams[0][1], dict) else {}
+stream_size = stream_props.get("size")
+logical_size = [
+    int(stream_size[0]) if stream_size and len(stream_size) >= 2 and stream_size[0] > 0 else 0,
+    int(stream_size[1]) if stream_size and len(stream_size) >= 2 and stream_size[1] > 0 else 0,
+]
+cap_size = [0, 0]
+
+if rd_active:
+    sys.stderr.write("QLINK_PW_INPUT_READY\n")
+    sys.stderr.flush()
+
+    def input_worker():
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+                t = ev.get("t")
+                if t == "move_abs":
+                    fw = float(ev.get("fw", 0))
+                    fh = float(ev.get("fh", 0))
+                    x = float(ev.get("x", 0))
+                    y = float(ev.get("y", 0))
+                    tw = float(logical_size[0] or cap_size[0] or fw or 1920)
+                    th = float(logical_size[1] or cap_size[1] or fh or 1080)
+                    px = (x / fw) * tw if fw > 0 else x
+                    py = (y / fh) * th if fh > 0 else y
+                    px = max(0.0, min(tw, px))
+                    py = max(0.0, min(th, py))
+                    rd_portal.call_sync(
+                        "NotifyPointerMotionAbsolute",
+                        GLib.Variant("(oa{sv}udd)", (session_handle, {}, node_id, px, py)),
+                        Gio.DBusCallFlags.NONE, -1, None
+                    )
+                elif t == "move_rel":
+                    dx = float(ev.get("dx", 0))
+                    dy = float(ev.get("dy", 0))
+                    rd_portal.call_sync(
+                        "NotifyPointerMotion",
+                        GLib.Variant("(oa{sv}dd)", (session_handle, {}, dx, dy)),
+                        Gio.DBusCallFlags.NONE, -1, None
+                    )
+                elif t == "btn":
+                    code = int(ev.get("code", 272))
+                    down = 1 if ev.get("down") else 0
+                    rd_portal.call_sync(
+                        "NotifyPointerButton",
+                        GLib.Variant("(oa{sv}iu)", (session_handle, {}, code, down)),
+                        Gio.DBusCallFlags.NONE, -1, None
+                    )
+                elif t == "wheel":
+                    dx = float(ev.get("dx", 0)) * 0.35
+                    dy = float(ev.get("dy", 0)) * 0.35
+                    rd_portal.call_sync(
+                        "NotifyPointerAxis",
+                        GLib.Variant("(oa{sv}dd)", (session_handle, {}, dx, dy)),
+                        Gio.DBusCallFlags.NONE, -1, None
+                    )
+                elif t == "key":
+                    code = int(ev.get("code", 0))
+                    down = 1 if ev.get("down") else 0
+                    rd_portal.call_sync(
+                        "NotifyKeyboardKeycode",
+                        GLib.Variant("(oa{sv}iu)", (session_handle, {}, code, down)),
+                        Gio.DBusCallFlags.NONE, -1, None
+                    )
+                elif t == "keysym":
+                    sym = int(ev.get("sym", 0))
+                    down = 1 if ev.get("down") else 0
+                    rd_portal.call_sync(
+                        "NotifyKeyboardKeysym",
+                        GLib.Variant("(oa{sv}iu)", (session_handle, {}, sym, down)),
+                        Gio.DBusCallFlags.NONE, -1, None
+                    )
+            except Exception:
+                pass
+
+    threading.Thread(target=input_worker, daemon=True).start()
+else:
+    sys.stderr.write("QLINK_PW_INPUT_UNAVAILABLE\n")
+    sys.stderr.flush()
+
+res_fd, fd_list = sc_portal.call_with_unix_fd_list_sync(
     "OpenPipeWireRemote",
     GLib.Variant("(oa{sv})", (session_handle, {})),
     Gio.DBusCallFlags.NONE, -1, None, None
@@ -409,6 +578,8 @@ def on_sample(appsink):
     s = caps.get_structure(0)
     w = int(s.get_value("width"))
     h = int(s.get_value("height"))
+    cap_size[0] = w
+    cap_size[1] = h
     buf = sample.get_buffer()
     ok, mapinfo = buf.map(Gst.MapFlags.READ)
     if not ok:
@@ -445,8 +616,18 @@ struct PortalSharedFrame {
     cond: Condvar,
     seq: StdMutex<u64>,
     last_error: StdMutex<Option<String>>,
+    input_ready: Arc<AtomicBool>,
     exited: AtomicBool,
 }
+
+struct PortalInputState {
+    stdin: ChildStdin,
+    ready: Arc<AtomicBool>,
+    pressed_evdev: Vec<u32>,
+}
+
+static PORTAL_INPUT: Mutex<Option<PortalInputState>> = Mutex::new(None);
+static WARNED_INPUT_BACKEND: AtomicBool = AtomicBool::new(false);
 
 struct PortalPipeWireCapturer {
     child: Child,
@@ -463,12 +644,13 @@ impl PortalPipeWireCapturer {
         }
         let mut child = Command::new("python3")
             .args(["-u", "-c", WAYLAND_PORTAL_PIPEWIRE_SCRIPT])
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .context("spawn Wayland Portal PipeWire capturer")?;
 
+        let stdin = child.stdin.take();
         let mut stdout = child
             .stdout
             .take()
@@ -478,13 +660,23 @@ impl PortalPipeWireCapturer {
             .take()
             .ok_or_else(|| anyhow!("missing stderr on Portal capturer"))?;
 
+        let input_ready = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(PortalSharedFrame {
             frame: StdMutex::new(None),
             cond: Condvar::new(),
             seq: StdMutex::new(0),
             last_error: StdMutex::new(None),
+            input_ready: input_ready.clone(),
             exited: AtomicBool::new(false),
         });
+
+        if let Some(stdin) = stdin {
+            *PORTAL_INPUT.lock() = Some(PortalInputState {
+                stdin,
+                ready: input_ready,
+                pressed_evdev: Vec::new(),
+            });
+        }
 
         let sh_err = shared.clone();
         let err_th = std::thread::Builder::new()
@@ -497,7 +689,14 @@ impl PortalPipeWireCapturer {
                         break;
                     }
                     let trimmed = line.trim();
-                    if let Some(msg) = trimmed.strip_prefix("QLINK_PW_ERR:") {
+                    if trimmed == "QLINK_PW_INPUT_READY" {
+                        sh_err.input_ready.store(true, Ordering::Release);
+                        tracing::info!("Wayland RemoteDesktop Portal input ready");
+                    } else if trimmed == "QLINK_PW_INPUT_UNAVAILABLE" {
+                        tracing::warn!(
+                            "Wayland RemoteDesktop Portal unavailable; will fall back to ydotool if installed"
+                        );
+                    } else if let Some(msg) = trimmed.strip_prefix("QLINK_PW_ERR:") {
                         if let Ok(mut g) = sh_err.last_error.lock() {
                             *g = Some(msg.to_string());
                         }
@@ -621,6 +820,8 @@ impl PortalPipeWireCapturer {
 
 impl Drop for PortalPipeWireCapturer {
     fn drop(&mut self) {
+        self.shared.input_ready.store(false, Ordering::Release);
+        *PORTAL_INPUT.lock() = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -1032,10 +1233,57 @@ impl X11InputState {
 
 static X11_INPUT: Mutex<Option<X11InputState>> = Mutex::new(None);
 
+fn is_wayland_session() -> bool {
+    std::env::var("XDG_SESSION_TYPE")
+        .map(|v| v.eq_ignore_ascii_case("wayland"))
+        .unwrap_or(false)
+        || std::env::var("WAYLAND_DISPLAY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+}
+
 pub fn inject_input_linux(ev: &InputEvent, frame_w: u32, frame_h: u32) {
+    // 1. Native Wayland xdg-desktop-portal RemoteDesktop session (highest priority when active).
+    {
+        let mut portal_guard = PORTAL_INPUT.lock();
+        if let Some(ref mut st) = *portal_guard {
+            if st.ready.load(Ordering::Acquire) {
+                if inject_wayland_portal(st, ev, frame_w, frame_h).is_ok() {
+                    return;
+                }
+                st.ready.store(false, Ordering::Release);
+                *portal_guard = None;
+            }
+        }
+    }
+
+    // 2. On Wayland, never fall through to XWayland XTEST (it silently returns Ok while
+    //    leaving the real Wayland compositor cursor frozen!). Use `ydotool` fallback instead.
+    if is_wayland_session() {
+        if command_exists("ydotool") {
+            inject_wayland_ydotool(ev);
+        } else if !WARNED_INPUT_BACKEND.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "Wayland input injection unavailable: RemoteDesktop Portal session not active and `ydotool` not found"
+            );
+        }
+        return;
+    }
+
+    // 3. Pure X11 session: native XTEST injection.
     let mut guard = X11_INPUT.lock();
     if guard.is_none() {
-        *guard = X11InputState::open().ok();
+        match X11InputState::open() {
+            Ok(st) => *guard = Some(st),
+            Err(e) => {
+                if !WARNED_INPUT_BACKEND.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        error = %e,
+                        "X11 XTEST input connection failed (check DISPLAY / XAUTHORITY)"
+                    );
+                }
+            }
+        }
     }
     if let Some(ref mut st) = *guard {
         let ok = inject_xtest(st, ev, frame_w, frame_h).is_ok();
@@ -1044,10 +1292,205 @@ pub fn inject_input_linux(ev: &InputEvent, frame_w: u32, frame_h: u32) {
         }
         *guard = None;
     }
-    drop(guard);
+}
 
-    // Best-effort Wayland fallback via `ydotool` if present.
-    inject_wayland_ydotool(ev);
+fn portal_send_json(st: &mut PortalInputState, line: &str) -> Result<()> {
+    st.stdin.write_all(line.as_bytes())?;
+    st.stdin.write_all(b"\n")?;
+    st.stdin.flush()?;
+    Ok(())
+}
+
+fn inject_wayland_portal(
+    st: &mut PortalInputState,
+    ev: &InputEvent,
+    frame_w: u32,
+    frame_h: u32,
+) -> Result<()> {
+    match *ev {
+        InputEvent::MouseMove { x, y, relative } => {
+            if relative {
+                portal_send_json(st, &format!(r#"{{"t":"move_rel","dx":{x},"dy":{y}}}"#))?;
+            } else {
+                portal_send_json(
+                    st,
+                    &format!(
+                        r#"{{"t":"move_abs","x":{x},"y":{y},"fw":{frame_w},"fh":{frame_h}}}"#
+                    ),
+                )?;
+            }
+        }
+        InputEvent::MouseButton { button, pressed } => {
+            // Linux evdev button codes: BTN_LEFT=272, BTN_RIGHT=273, BTN_MIDDLE=274
+            let code = match button {
+                0 => 272,
+                1 => 274,
+                2 => 273,
+                _ => return Ok(()),
+            };
+            let down = if pressed { 1 } else { 0 };
+            portal_send_json(st, &format!(r#"{{"t":"btn","code":{code},"down":{down}}}"#))?;
+        }
+        InputEvent::MouseWheel { dx, dy } => {
+            if dx != 0 || dy != 0 {
+                portal_send_json(st, &format!(r#"{{"t":"wheel","dx":{dx},"dy":{dy}}}"#))?;
+            }
+        }
+        InputEvent::Key { scancode, pressed } => {
+            if let Some(code) = js_keycode_to_linux_evdev(scancode) {
+                if pressed {
+                    if !st.pressed_evdev.contains(&code) {
+                        st.pressed_evdev.push(code);
+                    }
+                } else {
+                    st.pressed_evdev.retain(|&k| k != code);
+                }
+                let down = if pressed { 1 } else { 0 };
+                portal_send_json(st, &format!(r#"{{"t":"key","code":{code},"down":{down}}}"#))?;
+            }
+        }
+        InputEvent::Text { ref text } => {
+            let mut non_ascii = String::new();
+            let flush_non_ascii = |buf: &mut String, st: &mut PortalInputState| -> Result<()> {
+                if buf.is_empty() {
+                    return Ok(());
+                }
+                if crate::clipboard::write_os_clipboard(buf).is_ok() {
+                    // Ctrl+V (KEY_LEFTCTRL=29, KEY_V=47)
+                    portal_send_json(st, r#"{"t":"key","code":29,"down":1}"#)?;
+                    portal_send_json(st, r#"{"t":"key","code":47,"down":1}"#)?;
+                    portal_send_json(st, r#"{"t":"key","code":47,"down":0}"#)?;
+                    portal_send_json(st, r#"{"t":"key","code":29,"down":0}"#)?;
+                }
+                buf.clear();
+                Ok(())
+            };
+            for ch in text.chars() {
+                if let Some((sym, _)) = char_to_x11_keysym(ch) {
+                    flush_non_ascii(&mut non_ascii, st)?;
+                    let real_sym = if ch.is_ascii_uppercase() {
+                        ch as u32
+                    } else {
+                        sym
+                    };
+                    portal_send_json(st, &format!(r#"{{"t":"keysym","sym":{real_sym},"down":1}}"#))?;
+                    portal_send_json(st, &format!(r#"{{"t":"keysym","sym":{real_sym},"down":0}}"#))?;
+                } else {
+                    non_ascii.push(ch);
+                }
+            }
+            flush_non_ascii(&mut non_ascii, st)?;
+        }
+        InputEvent::ReleaseAllKeys => {
+            let held: Vec<u32> = st.pressed_evdev.drain(..).collect();
+            for code in held {
+                let _ = portal_send_json(st, &format!(r#"{{"t":"key","code":{code},"down":0}}"#));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Map JS `keyCode` to Linux evdev keycode (`linux/input-event-codes.h`).
+fn js_keycode_to_linux_evdev(code: u32) -> Option<u32> {
+    Some(match code {
+        8 => 14,   // KEY_BACKSPACE
+        9 => 15,   // KEY_TAB
+        13 => 28,  // KEY_ENTER
+        16 => 42,  // KEY_LEFTSHIFT
+        17 => 29,  // KEY_LEFTCTRL
+        18 => 56,  // KEY_LEFTALT
+        20 => 58,  // KEY_CAPSLOCK
+        27 => 1,   // KEY_ESC
+        32 => 57,  // KEY_SPACE
+        33 => 104, // KEY_PAGEUP
+        34 => 109, // KEY_PAGEDOWN
+        35 => 107, // KEY_END
+        36 => 102, // KEY_HOME
+        37 => 105, // KEY_LEFT
+        38 => 103, // KEY_UP
+        39 => 106, // KEY_RIGHT
+        40 => 108, // KEY_DOWN
+        45 => 110, // KEY_INSERT
+        46 => 111, // KEY_DELETE
+        48 => 11,  // KEY_0
+        49 => 2,   // KEY_1
+        50 => 3,   // KEY_2
+        51 => 4,   // KEY_3
+        52 => 5,   // KEY_4
+        53 => 6,   // KEY_5
+        54 => 7,   // KEY_6
+        55 => 8,   // KEY_7
+        56 => 9,   // KEY_8
+        57 => 10,  // KEY_9
+        65 => 30,  // KEY_A
+        66 => 48,  // KEY_B
+        67 => 46,  // KEY_C
+        68 => 32,  // KEY_D
+        69 => 18,  // KEY_E
+        70 => 33,  // KEY_F
+        71 => 34,  // KEY_G
+        72 => 35,  // KEY_H
+        73 => 23,  // KEY_I
+        74 => 36,  // KEY_J
+        75 => 37,  // KEY_K
+        76 => 38,  // KEY_L
+        77 => 50,  // KEY_M
+        78 => 49,  // KEY_N
+        79 => 24,  // KEY_O
+        80 => 25,  // KEY_P
+        81 => 16,  // KEY_Q
+        82 => 19,  // KEY_R
+        83 => 31,  // KEY_S
+        84 => 20,  // KEY_T
+        85 => 22,  // KEY_U
+        86 => 47,  // KEY_V
+        87 => 17,  // KEY_W
+        88 => 45,  // KEY_X
+        89 => 21,  // KEY_Y
+        90 => 44,  // KEY_Z
+        91 => 125, // KEY_LEFTMETA
+        92 | 93 => 126, // KEY_RIGHTMETA
+        96 => 82,  // KEY_KP0
+        97 => 79,  // KEY_KP1
+        98 => 80,  // KEY_KP2
+        99 => 81,  // KEY_KP3
+        100 => 75, // KEY_KP4
+        101 => 76, // KEY_KP5
+        102 => 77, // KEY_KP6
+        103 => 71, // KEY_KP7
+        104 => 72, // KEY_KP8
+        105 => 73, // KEY_KP9
+        106 => 55, // KEY_KPASTERISK
+        107 => 78, // KEY_KPPLUS
+        109 => 74, // KEY_KPMINUS
+        110 => 83, // KEY_KPDOT
+        111 => 98, // KEY_KPSLASH
+        112 => 59, // KEY_F1
+        113 => 60, // KEY_F2
+        114 => 61, // KEY_F3
+        115 => 62, // KEY_F4
+        116 => 63, // KEY_F5
+        117 => 64, // KEY_F6
+        118 => 65, // KEY_F7
+        119 => 66, // KEY_F8
+        120 => 67, // KEY_F9
+        121 => 68, // KEY_F10
+        122 => 87, // KEY_F11
+        123 => 88, // KEY_F12
+        186 => 39, // KEY_SEMICOLON
+        187 => 13, // KEY_EQUAL
+        188 => 51, // KEY_COMMA
+        189 => 12, // KEY_MINUS
+        190 => 52, // KEY_DOT
+        191 => 53, // KEY_SLASH
+        192 => 41, // KEY_GRAVE
+        219 => 26, // KEY_LEFTBRACE
+        220 => 43, // KEY_BACKSLASH
+        221 => 27, // KEY_RIGHTBRACE
+        222 => 40, // KEY_APOSTROPHE
+        _ => return None,
+    })
 }
 
 fn inject_xtest(st: &mut X11InputState, ev: &InputEvent, frame_w: u32, frame_h: u32) -> Result<()> {

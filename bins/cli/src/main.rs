@@ -795,6 +795,8 @@ async fn main() -> Result<()> {
                                     } else {
                                         total_bytes
                                     },
+                                    frame_drop_pct: 0.0,
+                                    frames_dropped: 0,
                                 };
                                 v_stats.update_telemetry(&tel);
                                 if let Ok(j) = serde_json::to_string(&tel) {

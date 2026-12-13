@@ -262,6 +262,8 @@ private final class QlinkMacHardwareDecoder {
   private var emittedDecodeError: Bool = false
   private var loggedFirstFrame: Bool = false
   private var lastKfRequestNs: UInt64 = 0
+  private var preferHardware: Bool = true
+  private var usingHardware: Bool = true
   private var disposed: Bool = false
 
   init(
@@ -295,6 +297,32 @@ private final class QlinkMacHardwareDecoder {
       disposed = true
       destroySession()
       texture.clear()
+    }
+  }
+
+  func resetCodecFallback() {
+    queue.async { [weak self] in
+      guard let self, !self.disposed else { return }
+      self.hevcFailed = false
+      self.requestedH264 = false
+      self.requestedJpeg = false
+      self.h264ConsecutiveErrors = 0
+      self.waitingForKey = true
+    }
+  }
+
+  func setDecoderMode(_ mode: String) {
+    let wantHw = (mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "software")
+    queue.async { [weak self] in
+      guard let self, !self.disposed else { return }
+      self.preferHardware = wantHw
+      self.hevcFailed = false
+      self.requestedH264 = false
+      self.requestedJpeg = false
+      self.h264ConsecutiveErrors = 0
+      self.destroySession()
+      self.onLog("info", "Decoder mode switched to \(wantHw ? "hardware-preferred" : "software-forced")")
+      self.onRequestKeyframe()
     }
   }
 
@@ -396,7 +424,11 @@ private final class QlinkMacHardwareDecoder {
         return t != 32 && t != 33 && t != 34
       }
       if !sliceNals.isEmpty {
-        decodeVclNals(sliceNals, label: "HEVC 硬解", allowJpegFallback: false)
+        decodeVclNals(
+          sliceNals,
+          label: usingHardware ? "HEVC 硬解" : "HEVC 软解",
+          allowJpegFallback: false
+        )
       }
     } else {
       let sps = nals.first { !$0.isEmpty && ($0[0] & 0x1F) == 7 }
@@ -416,7 +448,11 @@ private final class QlinkMacHardwareDecoder {
         return t != 7 && t != 8 && t != 9 && t != 10 && t != 11 && t != 12
       }
       if !sliceNals.isEmpty {
-        decodeVclNals(sliceNals, label: "H.264 硬解", allowJpegFallback: true)
+        decodeVclNals(
+          sliceNals,
+          label: usingHardware ? "H.264 硬解" : "H.264 软解",
+          allowJpegFallback: true
+        )
       }
     }
   }
@@ -566,11 +602,14 @@ private final class QlinkMacHardwareDecoder {
       kCVPixelBufferMetalCompatibilityKey: true,
       kCVPixelBufferIOSurfacePropertiesKey: [:] as NSDictionary,
     ]
+    let decoderSpec: [CFString: Any] = [
+      kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: preferHardware,
+    ]
     var vtSession: VTDecompressionSession?
     let st = VTDecompressionSessionCreate(
       allocator: nil,
       formatDescription: fmt,
-      decoderSpecification: nil,
+      decoderSpecification: decoderSpec as CFDictionary,
       imageBufferAttributes: attrs as CFDictionary,
       outputCallback: nil,
       decompressionSessionOut: &vtSession
@@ -580,8 +619,25 @@ private final class QlinkMacHardwareDecoder {
       return false
     }
     VTSessionSetProperty(s, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+    var hwRef: Unmanaged<CFBoolean>?
+    let hwSt = withUnsafeMutablePointer(to: &hwRef) { ptr in
+      VTSessionCopyProperty(
+        s,
+        key: kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+        allocator: nil,
+        valueOut: ptr
+      )
+    }
+    if hwSt == noErr, let hwVal = hwRef?.takeRetainedValue() {
+      usingHardware = CFBooleanGetValue(hwVal)
+    } else {
+      usingHardware = preferHardware
+    }
     let dims = CMVideoFormatDescriptionGetDimensions(fmt)
-    onLog("info", "VideoToolbox ready mode=\(mode) \(dims.width)x\(dims.height)")
+    onLog(
+      "info",
+      "VideoToolbox ready mode=\(mode) hw=\(usingHardware) \(dims.width)x\(dims.height)"
+    )
     session = s
     fmtDesc = fmt
     activeMode = mode
@@ -1086,9 +1142,26 @@ private final class QlinkMacRemotePlugin: NSObject, FlutterStreamHandler {
       let handle = (args?["handle"] as? NSNumber)?.uint64Value ?? 0
       let json = (args?["json"] as? String) ?? ""
       if handle != 0 && !json.isEmpty {
+        if json.contains("\"codec\"") {
+          sessionLock.lock()
+          let sess = sessions[handle]
+          sessionLock.unlock()
+          sess?.decoder.resetCodecFallback()
+        }
         json.withCString { cStr in
           QlinkFfiBridgeApi.shared?.sendPolicyJson(handle, cStr)
         }
+      }
+      result(nil)
+
+    case "setDecoderMode":
+      let handle = (args?["handle"] as? NSNumber)?.uint64Value ?? 0
+      let mode = (args?["mode"] as? String) ?? "auto"
+      if handle != 0 {
+        sessionLock.lock()
+        let sess = sessions[handle]
+        sessionLock.unlock()
+        sess?.decoder.setDecoderMode(mode)
       }
       result(nil)
 

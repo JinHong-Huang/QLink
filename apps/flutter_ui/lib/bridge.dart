@@ -840,6 +840,8 @@ class LiveTelemetry {
   final int framesSent;
   final int bytesPerSec;
   final int totalBytes;
+  final double frameDropPct;
+  final int framesDropped;
 
   const LiveTelemetry({
     required this.sessionId,
@@ -862,6 +864,8 @@ class LiveTelemetry {
     required this.framesSent,
     this.bytesPerSec = 0,
     this.totalBytes = 0,
+    this.frameDropPct = 0.0,
+    this.framesDropped = 0,
   });
 
   static LiveTelemetry? tryParse(String jsonText) {
@@ -888,6 +892,8 @@ class LiveTelemetry {
         framesSent: (m['frames_sent'] as num?)?.toInt() ?? 0,
         bytesPerSec: (m['bytes_per_sec'] as num?)?.toInt() ?? 0,
         totalBytes: (m['total_bytes'] as num?)?.toInt() ?? 0,
+        frameDropPct: (m['frame_drop_pct'] as num?)?.toDouble() ?? 0.0,
+        framesDropped: (m['frames_dropped'] as num?)?.toInt() ?? 0,
       );
     } catch (_) {
       return null;

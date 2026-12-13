@@ -91,6 +91,10 @@ pub struct LiveTelemetry {
     pub bytes_per_sec: u64,
     #[serde(default)]
     pub total_bytes: u64,
+    #[serde(default)]
+    pub frame_drop_pct: f32,
+    #[serde(default)]
+    pub frames_dropped: u64,
 }
 
 impl LiveTelemetry {
@@ -567,6 +571,8 @@ impl AdaptiveController {
             frames_sent,
             bytes_per_sec,
             total_bytes,
+            frame_drop_pct: 0.0,
+            frames_dropped: 0,
         }
     }
 }
@@ -836,7 +842,11 @@ pub async fn run_presentation_live(
                     }
                     Some(upd) = policy_rx.recv() => {
                         if let Some(ref c) = upd.codec {
-                            native.send_cmd(NativeCaptureCmd::Codec(c.trim().to_lowercase()));
+                            let target = match c.trim().to_lowercase().as_str() {
+                                "" | "auto" => "hevc".to_string(),
+                                other => other.to_string(),
+                            };
+                            native.send_cmd(NativeCaptureCmd::Codec(target));
                             if upd.fps.is_none()
                                 && upd.max_width.is_none()
                                 && upd.quality.is_none()
@@ -1245,7 +1255,11 @@ pub async fn run_remote_desktop_host(
                 }
                 Some(upd) = policy_rx.recv() => {
                     if let Some(ref c) = upd.codec {
-                        native.send_cmd(NativeCaptureCmd::Codec(c.trim().to_lowercase()));
+                        let target = match c.trim().to_lowercase().as_str() {
+                            "" | "auto" => "hevc".to_string(),
+                            other => other.to_string(),
+                        };
+                        native.send_cmd(NativeCaptureCmd::Codec(target));
                         if upd.fps.is_none()
                             && upd.max_width.is_none()
                             && upd.quality.is_none()

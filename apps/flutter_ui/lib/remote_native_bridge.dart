@@ -37,6 +37,7 @@ abstract class RemoteControlSession {
     String? preset,
     String? codec,
   });
+  void setDecoderMode(String mode) {}
   void requestKeyframe();
   Future<void> stop();
 }
@@ -509,6 +510,15 @@ class NativeRemoteSession implements RemoteControlSession {
       'handle': handle,
       'json': jsonEncode(map),
     });
+  }
+
+  @override
+  void setDecoderMode(String mode) {
+    if (_stopped) return;
+    _method.invokeMethod<void>('setDecoderMode', {
+      'handle': handle,
+      'mode': mode,
+    }).catchError((_) {});
   }
 
   @override

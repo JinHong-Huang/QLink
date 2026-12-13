@@ -892,6 +892,8 @@ async fn e2e_remote_control_live_telemetry_and_http_policy_tuning() {
                     frames_sent: 0,
                     bytes_per_sec,
                     total_bytes,
+                    frame_drop_pct: 0.0,
+                    frames_dropped: 0,
                 });
             }
         }
