@@ -664,4 +664,22 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  test('ProbeResult.tryParse marks 100% packet loss as offline instead of online', () {
+    final res = ProbeResult.tryParse(
+      '{"online":true,"status":"online","target":"10.0.0.5:21116","loss_pct":100.0,"rtt_avg_ms":15.0}',
+    );
+    expect(res, isNotNull);
+    expect(res!.online, isFalse);
+    expect(res.status, ProbeStatus.offline);
+    expect(res.lossPct, 100.0);
+    expect(res.error, isNotNull);
+
+    final ok = ProbeResult.tryParse(
+      '{"online":true,"status":"online","target":"10.0.0.5:21116","loss_pct":0.0,"rtt_avg_ms":2.5}',
+    );
+    expect(ok, isNotNull);
+    expect(ok!.online, isTrue);
+    expect(ok.status, ProbeStatus.online);
+  });
 }

@@ -1233,15 +1233,6 @@ impl X11InputState {
 
 static X11_INPUT: Mutex<Option<X11InputState>> = Mutex::new(None);
 
-fn is_wayland_session() -> bool {
-    std::env::var("XDG_SESSION_TYPE")
-        .map(|v| v.eq_ignore_ascii_case("wayland"))
-        .unwrap_or(false)
-        || std::env::var("WAYLAND_DISPLAY")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-}
-
 pub fn inject_input_linux(ev: &InputEvent, frame_w: u32, frame_h: u32) {
     // 1. Native Wayland xdg-desktop-portal RemoteDesktop session (highest priority when active).
     {

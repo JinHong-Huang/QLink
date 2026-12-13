@@ -168,6 +168,9 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
   final _settings = SelfHostedSettings();
   final _hostConfig = HostConfig();
   bool _refreshingAllDevices = false;
+  Timer? _deviceAutoRefreshTimer;
+  bool _appInForeground = true;
+  DateTime? _lastAutoRefreshAt;
   String? _controllingTarget;
 
   final _targetCtrl = TextEditingController(text: '127.0.0.1:21116');
@@ -302,13 +305,38 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
           _refreshAllDevices(mediaTest: false);
         }
       });
+      _deviceAutoRefreshTimer = Timer.periodic(
+        const Duration(seconds: 30),
+        (_) {
+          if (!mounted ||
+              !_appInForeground ||
+              _refreshingAllDevices ||
+              _deviceStore.devices.isEmpty) {
+            return;
+          }
+          _refreshAllDevices(mediaTest: false, silent: true);
+        },
+      );
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && Platform.isMacOS && mounted) {
-      _refreshMacPermissions();
+    _appInForeground = state == AppLifecycleState.resumed;
+    if (state == AppLifecycleState.resumed && mounted) {
+      if (Platform.isMacOS) {
+        _refreshMacPermissions();
+      }
+      if (widget.autoProbeOnInit &&
+          !_refreshingAllDevices &&
+          _deviceStore.devices.isNotEmpty) {
+        final elapsed = _lastAutoRefreshAt == null
+            ? const Duration(seconds: 999)
+            : DateTime.now().difference(_lastAutoRefreshAt!);
+        if (elapsed >= const Duration(seconds: 15)) {
+          _refreshAllDevices(mediaTest: false, silent: true);
+        }
+      }
     }
   }
 
@@ -368,6 +396,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _deviceAutoRefreshTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _windowCoordinator.closeAllToolWindows();
     _uiRev.dispose();
@@ -510,6 +539,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     RemoteDevice dev, {
     bool mediaTest = true,
     bool promptIfMissing = false,
+    bool silent = false,
   }) async {
     ParsedConnectionPin? creds;
     if (dev.hasValidCredentials) {
@@ -522,10 +552,12 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       if (creds == null || !mounted) return;
     }
 
-    setState(() {
-      dev.onlineState = DeviceOnlineState.checking;
-      dev.lastError = null;
-    });
+    if (!silent) {
+      setState(() {
+        dev.onlineState = DeviceOnlineState.checking;
+        dev.lastError = null;
+      });
+    }
     final res = await _bridge.probeDevice(
       target: dev.connectTarget,
       pin: creds?.fullPin ?? '',
@@ -539,7 +571,11 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       dev.lastCheckedAt = DateTime.now();
-      if (res.status == ProbeStatus.online && res.online) {
+      final isOnline =
+          res.status == ProbeStatus.online &&
+          res.online &&
+          (res.lossPct == null || res.lossPct! < 100.0);
+      if (isOnline) {
         _deviceStore.upsertConnected(
           target: dev.connectTarget,
           deviceId: res.deviceId.isNotEmpty ? res.deviceId : dev.deviceId,
@@ -562,6 +598,9 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       } else if (res.status == ProbeStatus.authFailed) {
         dev.onlineState = DeviceOnlineState.authFailed;
         dev.authError = res.authError.isNotEmpty ? res.authError : 'bad_secret';
+        dev.rttMs = null;
+        dev.jitterMs = null;
+        dev.lossPct = null;
         if (res.deviceId.isNotEmpty && dev.deviceId.isEmpty) {
           dev.deviceId = res.deviceId;
         }
@@ -571,6 +610,9 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       } else {
         dev.onlineState = DeviceOnlineState.offline;
         dev.authError = '';
+        dev.rttMs = null;
+        dev.jitterMs = null;
+        dev.lossPct = null;
         dev.lastError = res.error ?? 'Unreachable';
         _deviceStore.sort();
         _deviceStore.save();
@@ -578,9 +620,17 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _refreshAllDevices({bool mediaTest = false}) async {
+  Future<void> _refreshAllDevices({
+    bool mediaTest = false,
+    bool silent = false,
+  }) async {
     if (_refreshingAllDevices || _deviceStore.devices.isEmpty) return;
-    setState(() => _refreshingAllDevices = true);
+    _lastAutoRefreshAt = DateTime.now();
+    if (silent) {
+      _refreshingAllDevices = true;
+    } else {
+      setState(() => _refreshingAllDevices = true);
+    }
     final snapshot = List<RemoteDevice>.from(_deviceStore.devices);
     const maxConcurrent = 4;
     var cursor = 0;
@@ -592,6 +642,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
           dev,
           mediaTest: mediaTest,
           promptIfMissing: false,
+          silent: silent,
         );
       }
     }
@@ -599,8 +650,15 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
     await Future.wait(
       List.generate(min(maxConcurrent, snapshot.length), (_) => worker()),
     );
-    if (!mounted) return;
-    setState(() => _refreshingAllDevices = false);
+    if (!mounted) {
+      _refreshingAllDevices = false;
+      return;
+    }
+    if (silent) {
+      _refreshingAllDevices = false;
+    } else {
+      setState(() => _refreshingAllDevices = false);
+    }
   }
 
   Future<void> _openAddConnectDeviceDialog({

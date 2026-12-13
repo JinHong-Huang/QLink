@@ -764,14 +764,25 @@ class ProbeResult {
   static ProbeResult? tryParse(String jsonText) {
     try {
       final m = jsonDecode(jsonText) as Map<String, dynamic>;
-      final online = m['online'] == true;
+      final rawOnline = m['online'] == true;
       final rawStatus = (m['status'] ?? '').toString().trim().toLowerCase();
-      final status = switch (rawStatus) {
+      final lossPct = (m['loss_pct'] as num?)?.toDouble();
+      var status = switch (rawStatus) {
         'online' => ProbeStatus.online,
         'auth_failed' => ProbeStatus.authFailed,
         'offline' => ProbeStatus.offline,
-        _ => online ? ProbeStatus.online : ProbeStatus.offline,
+        _ => rawOnline ? ProbeStatus.online : ProbeStatus.offline,
       };
+      var online = rawOnline;
+      var error = m['error']?.toString();
+      // A probe with 100% packet loss received zero liveness replies and must never show online.
+      if (status == ProbeStatus.online && lossPct != null && lossPct >= 100.0) {
+        online = false;
+        status = ProbeStatus.offline;
+        if (error == null || error.trim().isEmpty) {
+          error = '100% packet loss (no ping reply)';
+        }
+      }
       return ProbeResult(
         online: online,
         status: status,
@@ -789,9 +800,9 @@ class ProbeResult {
         rttAvgMs: (m['rtt_avg_ms'] as num?)?.toDouble(),
         rttMaxMs: (m['rtt_max_ms'] as num?)?.toDouble(),
         jitterMs: (m['jitter_ms'] as num?)?.toDouble(),
-        lossPct: (m['loss_pct'] as num?)?.toDouble(),
+        lossPct: lossPct,
         throughputMbps: (m['throughput_mbps'] as num?)?.toDouble(),
-        error: m['error']?.toString(),
+        error: error,
       );
     } catch (_) {
       return null;

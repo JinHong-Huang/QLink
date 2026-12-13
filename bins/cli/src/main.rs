@@ -1103,10 +1103,13 @@ async fn main() -> Result<()> {
                 let loss_pct =
                     ((total_probes.saturating_sub(rtts.len() as u32) as f64) / f64::from(total_probes))
                         * 100.0;
+                let loss_rounded = (loss_pct * 10.0).round() / 10.0;
+                let reachable = !rtts.is_empty() && loss_rounded < 100.0;
                 let obj = serde_json::json!({
-                    "online": true,
-                    "status": "online",
+                    "online": reachable,
+                    "status": if reachable { "online" } else { "offline" },
                     "auth_error": serde_json::Value::Null,
+                    "error": if reachable { serde_json::Value::Null } else { serde_json::Value::String("100% packet loss (no ping reply)".to_string()) },
                     "target": resolved_target,
                     "device_id": meta.peer_device_id,
                     "hostname": meta.peer_name,
@@ -1120,7 +1123,7 @@ async fn main() -> Result<()> {
                     "rtt_avg_ms": (rtt_avg * 100.0).round() / 100.0,
                     "rtt_max_ms": (rtt_max * 100.0).round() / 100.0,
                     "jitter_ms": (jitter * 100.0).round() / 100.0,
-                    "loss_pct": (loss_pct * 10.0).round() / 10.0,
+                    "loss_pct": loss_rounded,
                     "throughput_mbps": throughput_mbps,
                 });
                 println!("{obj}");
