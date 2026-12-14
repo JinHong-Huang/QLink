@@ -1042,7 +1042,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                               textureId: widget.session.textureId,
                               filterQuality: _nativePixelMode
                                   ? FilterQuality.none
-                                  : FilterQuality.medium,
+                                  : FilterQuality.high,
                             )
                           : const ColoredBox(color: Color(0xFF0F172A));
                       final videoWithCursor = ListenableBuilder(

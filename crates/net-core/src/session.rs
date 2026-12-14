@@ -214,9 +214,10 @@ impl QlinkSession {
         Ok(count)
     }
 
-    /// MoQ-lite per-frame QUIC Unidirectional Stream (`ChannelKind::MediaUniStream`) for large
-    /// crisp HD/Retina frames (>120 KB) so UDP burst buffers never drop high-resolution frames
-    /// while keeping zero head-of-line blocking between frames!
+    /// MoQ-lite per-frame QUIC Unidirectional Stream (`ChannelKind::MediaUniStream`).
+    /// Waits for the stream's bytes to be acknowledged (or stopped by the receiver) with a bounded
+    /// timeout so the sender cannot dump dozens of full JPEG frames into the 32 MB QUIC send window
+    /// and cause 500ms+ LAN bufferbloat.
     pub async fn send_media_frame_unistream(
         &self,
         frame_id: u32,
@@ -233,6 +234,9 @@ impl QlinkSession {
         send.write_all(&hdr).await?;
         send.write_all(payload).await?;
         send.finish()?;
+        // Backpressure: wait for receiver ACK / STOP_SENDING (typically 1-3ms on LAN) so
+        // send_single_frame naturally paces to link throughput without bufferbloat.
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(250), send.stopped()).await;
         Ok(())
     }
 
@@ -257,7 +261,7 @@ impl QlinkSession {
     {
         let on_frame = Arc::new(on_frame);
         let latest_gop = Arc::new(AtomicU32::new(0));
-        let latest_single = Arc::new(AtomicU32::new(0));
+        let last_delivered = Arc::new(AtomicU32::new(0));
         loop {
             let mut recv = self.conn.accept_uni().await?;
             let mut hdr = [0u8; 10];
@@ -308,17 +312,20 @@ impl QlinkSession {
                     let _ = recv.stop(0u32.into());
                     continue;
                 }
-                let prev = latest_single.fetch_max(id, Ordering::AcqRel);
-                if id < prev {
+                // Only reject frames strictly older than what has ALREADY been delivered,
+                // never reject against an in-flight header (which causes a livelock when
+                // frame transfer time > frame interval).
+                if id <= last_delivered.load(Ordering::Acquire) {
                     let _ = recv.stop(0u32.into());
                     continue;
                 }
                 let cb = on_frame.clone();
-                let ls = latest_single.clone();
+                let ld = last_delivered.clone();
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; len];
                     if recv.read_exact(&mut buf).await.is_ok() {
-                        if ls.load(Ordering::Acquire) <= id {
+                        let prev = ld.fetch_max(id, Ordering::AcqRel);
+                        if id > prev {
                             cb(id, stream_tag, Bytes::from(buf));
                         }
                     } else {
