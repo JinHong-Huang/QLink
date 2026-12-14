@@ -144,6 +144,9 @@ class ToolWindowPayload {
   final int initialFps;
   final int initialWidth;
   final int initialQuality;
+  final String initialCodec;
+  final String initialDecoderMode;
+  final bool initialNativePixelMode;
 
   const ToolWindowPayload({
     required this.kind,
@@ -161,6 +164,9 @@ class ToolWindowPayload {
     this.initialFps = 0,
     this.initialWidth = -1,
     this.initialQuality = 0,
+    this.initialCodec = 'auto',
+    this.initialDecoderMode = 'auto',
+    this.initialNativePixelMode = false,
   });
 
   ParsedConnectionPin get credentials => ParsedConnectionPin(
@@ -224,6 +230,9 @@ class ToolWindowPayload {
     'initial_fps': initialFps,
     'initial_width': initialWidth,
     'initial_quality': initialQuality,
+    'initial_codec': initialCodec,
+    'initial_decoder_mode': initialDecoderMode,
+    'initial_native_pixel_mode': initialNativePixelMode,
   };
 
   String encode() => jsonEncode(toJson());
@@ -281,6 +290,10 @@ class ToolWindowPayload {
         initialFps: (decoded['initial_fps'] as num?)?.toInt() ?? 0,
         initialWidth: (decoded['initial_width'] as num?)?.toInt() ?? -1,
         initialQuality: (decoded['initial_quality'] as num?)?.toInt() ?? 0,
+        initialCodec: (decoded['initial_codec'] ?? 'auto').toString(),
+        initialDecoderMode:
+            (decoded['initial_decoder_mode'] ?? 'auto').toString(),
+        initialNativePixelMode: decoded['initial_native_pixel_mode'] == true,
       );
     } catch (_) {
       return null;
@@ -304,6 +317,9 @@ class QlinkWindowCoordinator {
     int? fps,
     int? width,
     int? quality,
+    String? codec,
+    String? decoderMode,
+    bool? nativePixelMode,
   })? _onRemoteControlState;
 
   Future<String> ensureMainWindowId() async {
@@ -343,6 +359,11 @@ class QlinkWindowCoordinator {
       final fps = (m['fps'] as num?)?.toInt();
       final width = (m['width'] as num?)?.toInt();
       final quality = (m['quality'] as num?)?.toInt();
+      final codec = m['codec']?.toString();
+      final decoderMode = m['decoder_mode']?.toString();
+      final nativePixelMode = m['native_pixel_mode'] is bool
+          ? m['native_pixel_mode'] as bool
+          : null;
       _onRemoteControlState!(
         key,
         state,
@@ -350,6 +371,9 @@ class QlinkWindowCoordinator {
         fps: fps,
         width: width,
         quality: quality,
+        codec: codec,
+        decoderMode: decoderMode,
+        nativePixelMode: nativePixelMode,
       );
     } else if (method == 'appendLog') {
       final lvlRaw = (m['level'] ?? 'info').toString().toLowerCase();
@@ -374,6 +398,9 @@ class QlinkWindowCoordinator {
       int? fps,
       int? width,
       int? quality,
+      String? codec,
+      String? decoderMode,
+      bool? nativePixelMode,
     })? onRemoteControlState,
   }) async {
     _onPeerConnected = onPeerConnected;
@@ -739,6 +766,9 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
     int? fps,
     int? width,
     int? quality,
+    String? codec,
+    String? decoderMode,
+    bool? nativePixelMode,
   }) => _sendToMainWindow(
     'remoteControlState',
     {
@@ -748,6 +778,9 @@ class _QlinkToolWindowAppState extends State<QlinkToolWindowApp> {
       'fps': ?fps,
       'width': ?width,
       'quality': ?quality,
+      'codec': ?codec,
+      'decoder_mode': ?decoderMode,
+      'native_pixel_mode': ?nativePixelMode,
     },
   );
 
@@ -830,6 +863,9 @@ class DeviceRemoteDesktopWindowPage extends StatefulWidget {
     int? fps,
     int? width,
     int? quality,
+    String? codec,
+    String? decoderMode,
+    bool? nativePixelMode,
   })? onStateChanged;
   final void Function(AppLogLevel level, String source, String message)?
       onLog;
@@ -1017,11 +1053,30 @@ class _DeviceRemoteDesktopWindowPageState
         initialFps: p.initialFps,
         initialWidth: p.initialWidth,
         initialQuality: p.initialQuality,
+        initialCodec: p.initialCodec,
+        initialDecoderMode: p.initialDecoderMode,
+        initialNativePixelMode: p.initialNativePixelMode,
         desktopMode: true,
         onFirstFrame: () => widget.onStateChanged?.call('ready'),
         onToggleFullscreen: QlinkNativeWindow.toggleFullscreen,
         onCloseRequested: _closeWindow,
         onReconnect: _reconnectSession,
+        onPreferencesChanged: ({
+          fps,
+          width,
+          quality,
+          codec,
+          decoderMode,
+          nativePixelMode,
+        }) => widget.onStateChanged?.call(
+          'prefs',
+          fps: fps,
+          width: width,
+          quality: quality,
+          codec: codec,
+          decoderMode: decoderMode,
+          nativePixelMode: nativePixelMode,
+        ),
       );
     }
     if (!widget.autoConnect) {

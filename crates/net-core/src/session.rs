@@ -257,6 +257,7 @@ impl QlinkSession {
     {
         let on_frame = Arc::new(on_frame);
         let latest_gop = Arc::new(AtomicU32::new(0));
+        let latest_single = Arc::new(AtomicU32::new(0));
         loop {
             let mut recv = self.conn.accept_uni().await?;
             let mut hdr = [0u8; 10];
@@ -304,12 +305,26 @@ impl QlinkSession {
             } else {
                 let len = len_or_sentinel as usize;
                 if len == 0 || len > 16 * 1024 * 1024 {
+                    let _ = recv.stop(0u32.into());
                     continue;
                 }
-                let mut buf = vec![0u8; len];
-                if recv.read_exact(&mut buf).await.is_ok() {
-                    on_frame(id, stream_tag, Bytes::from(buf));
+                let prev = latest_single.fetch_max(id, Ordering::AcqRel);
+                if id < prev {
+                    let _ = recv.stop(0u32.into());
+                    continue;
                 }
+                let cb = on_frame.clone();
+                let ls = latest_single.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; len];
+                    if recv.read_exact(&mut buf).await.is_ok() {
+                        if ls.load(Ordering::Acquire) <= id {
+                            cb(id, stream_tag, Bytes::from(buf));
+                        }
+                    } else {
+                        let _ = recv.stop(0u32.into());
+                    }
+                });
             }
         }
     }

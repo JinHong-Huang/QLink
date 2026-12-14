@@ -39,10 +39,6 @@ use crate::encoder::{EncodedFrameKind, pack_qh26_frame, target_h264_bitrate_kbps
 use crate::input::set_active_desktop_dims;
 use crate::viewer::LocalViewerServer;
 
-/// Threshold above which a crisp HD/Original frame automatically uses a dedicated per-frame
-/// QUIC UniStream (MoQ-lite) instead of bursting hundreds of UDP datagrams at once.
-const UNISTREAM_FRAME_THRESHOLD: usize = 120 * 1024;
-
 /// Live runtime strategy / quality / FPS update command (can be sent mid-stream with zero flicker).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LivePolicyUpdate {
@@ -1770,25 +1766,17 @@ async fn send_single_frame(
     session: &QlinkSession,
     frame_id: u32,
     stream_tag: u8,
-    source_label: &str,
+    _source_label: &str,
     jpeg: &Bytes,
-    fec_group_size: u8,
+    _fec_group_size: u8,
 ) -> Result<u64> {
-    if jpeg.len() > UNISTREAM_FRAME_THRESHOLD {
-        session
-            .send_media_frame_unistream(frame_id, stream_tag, jpeg)
-            .await?;
-        Ok(1)
-    } else {
-        let pkts = session.send_media_frame_datagrams(
-            frame_id,
-            stream_tag,
-            source_label,
-            jpeg,
-            fec_group_size,
-        )?;
-        Ok(pkts as u64)
-    }
+    // Always transmit JPEG frames over dedicated per-frame QUIC UniStreams so QUIC
+    // pacing + BBR congestion control prevent bursting dozens of UDP datagrams into
+    // small OS receive buffers (e.g. Linux default 208 KB rmem_max).
+    session
+        .send_media_frame_unistream(frame_id, stream_tag, jpeg)
+        .await?;
+    Ok(1)
 }
 
 #[allow(clippy::too_many_arguments)]

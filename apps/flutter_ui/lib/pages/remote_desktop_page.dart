@@ -26,11 +26,22 @@ class RemoteDesktopPage extends StatefulWidget {
   final int initialFps;
   final int initialWidth;
   final int initialQuality;
+  final String initialCodec;
+  final String initialDecoderMode;
+  final bool initialNativePixelMode;
   final bool? desktopMode;
   final VoidCallback? onFirstFrame;
   final VoidCallback? onCloseRequested;
   final VoidCallback? onToggleFullscreen;
   final VoidCallback? onReconnect;
+  final void Function({
+    int? fps,
+    int? width,
+    int? quality,
+    String? codec,
+    String? decoderMode,
+    bool? nativePixelMode,
+  })? onPreferencesChanged;
 
   const RemoteDesktopPage({
     super.key,
@@ -40,11 +51,15 @@ class RemoteDesktopPage extends StatefulWidget {
     this.initialFps = 0,
     this.initialWidth = -1,
     this.initialQuality = 0,
+    this.initialCodec = 'auto',
+    this.initialDecoderMode = 'auto',
+    this.initialNativePixelMode = false,
     this.desktopMode,
     this.onFirstFrame,
     this.onCloseRequested,
     this.onToggleFullscreen,
     this.onReconnect,
+    this.onPreferencesChanged,
   });
 
   @override
@@ -73,8 +88,9 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
 
   late int _fps;
   late int _width;
-  String _codecChoice = 'auto';
-  String _decoderMode = 'auto';
+  late String _codecChoice;
+  late String _decoderMode;
+  bool _appliedInitialCodec = false;
 
   // Sticky modifier latches
   ModifierLatch _ctrlLatch = ModifierLatch.off;
@@ -140,6 +156,13 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     super.initState();
     _fps = widget.initialFps;
     _width = widget.initialWidth;
+    _codecChoice = widget.initialCodec.trim().isEmpty
+        ? 'auto'
+        : widget.initialCodec.trim();
+    _decoderMode = widget.initialDecoderMode.trim().isEmpty
+        ? 'auto'
+        : widget.initialDecoderMode.trim();
+    _nativePixelMode = widget.initialNativePixelMode;
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
     widget.session.errorMessage.addListener(_onSessionError);
@@ -147,13 +170,26 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     widget.session.telemetry.addListener(_checkFirstFrameReady);
     widget.session.videoSize.addListener(_checkFirstFrameReady);
     widget.session.connected.addListener(_checkFirstFrameReady);
+    widget.session.connected.addListener(_applyInitialCodecIfConnected);
     widget.session.codecLabel.addListener(_checkFirstFrameReady);
+    if (_decoderMode != 'auto') {
+      widget.session.setDecoderMode(_decoderMode);
+    }
+    _applyInitialCodecIfConnected();
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkFirstFrameReady());
     _waitHintTimer = Timer(const Duration(seconds: 6), () {
       if (mounted && !_waitTimedOut) {
         setState(() => _waitTimedOut = true);
       }
     });
+  }
+
+  void _applyInitialCodecIfConnected() {
+    if (_appliedInitialCodec || _codecChoice == 'auto') return;
+    if (!widget.session.connected.value) return;
+    _appliedInitialCodec = true;
+    widget.session.sendPolicy(codec: _codecChoice);
+    widget.session.requestKeyframe();
   }
 
   @override
@@ -166,6 +202,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     widget.session.telemetry.removeListener(_checkFirstFrameReady);
     widget.session.videoSize.removeListener(_checkFirstFrameReady);
     widget.session.connected.removeListener(_checkFirstFrameReady);
+    widget.session.connected.removeListener(_applyInitialCodecIfConnected);
     widget.session.codecLabel.removeListener(_checkFirstFrameReady);
     _closeIme();
     if (_landscapeLocked) {
@@ -750,18 +787,26 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
       quality: quality,
       preset: preset,
     );
+    widget.onPreferencesChanged?.call(
+      fps: _fps,
+      width: _width,
+      quality: quality ?? _defaultQualityForWidth(_width),
+    );
   }
 
   void _applyCodecChoice(String codec) {
+    _appliedInitialCodec = true;
     setState(() => _codecChoice = codec);
     widget.session.sendPolicy(codec: codec);
     widget.session.requestKeyframe();
+    widget.onPreferencesChanged?.call(codec: codec);
   }
 
   void _applyDecoderMode(String mode) {
     setState(() => _decoderMode = mode);
     widget.session.setDecoderMode(mode);
     widget.session.requestKeyframe();
+    widget.onPreferencesChanged?.call(decoderMode: mode);
   }
 
   Future<void> _openStrategySheet() async {
@@ -1654,6 +1699,9 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                     _nativePixelMode = !_nativePixelMode;
                     _transformCtrl.value = Matrix4.identity();
                   });
+                  widget.onPreferencesChanged?.call(
+                    nativePixelMode: _nativePixelMode,
+                  );
                 },
               ),
               const SizedBox(width: 4),

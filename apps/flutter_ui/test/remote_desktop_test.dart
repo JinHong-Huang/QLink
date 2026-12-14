@@ -682,4 +682,95 @@ void main() {
     expect(ok!.online, isTrue);
     expect(ok.status, ProbeStatus.online);
   });
+
+  testWidgets(
+    'RemoteDesktopPage restores persisted codec, decoder mode, and 1:1 scale on open and reports changes',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fake = FakeRemoteControlSession();
+      String? savedCodec;
+      String? savedDecoder;
+      bool? savedNative;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildQlinkTheme(Brightness.light),
+          locale: const Locale('zh', 'CN'),
+          localizationsDelegates: qlinkLocalizationsDelegates,
+          supportedLocales: qlinkSupportedLocales,
+          home: RemoteDesktopPage(
+            session: fake,
+            title: 'macmini',
+            initialPeerOs: 'macos',
+            initialFps: 60,
+            initialWidth: 2560,
+            initialQuality: 90,
+            initialCodec: 'h264',
+            initialDecoderMode: 'software',
+            initialNativePixelMode: true,
+            desktopMode: true,
+            onPreferencesChanged: ({
+              fps,
+              width,
+              quality,
+              codec,
+              decoderMode,
+              nativePixelMode,
+            }) {
+              if (codec != null) savedCodec = codec;
+              if (decoderMode != null) savedDecoder = decoderMode;
+              if (nativePixelMode != null) savedNative = nativePixelMode;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Restored initial preferences auto-applied on open
+      expect(fake.events.contains('decoder:software'), isTrue);
+      expect(fake.events.contains('policy:null,null,null,null,h264'), isTrue);
+      expect(find.text('适应'), findsOneWidget); // nativePixelMode == true
+
+      // Toggling 1:1 notifies parent to persist
+      await tester.tap(find.text('适应'));
+      await tester.pump();
+      expect(savedNative, isFalse);
+
+      // Opening strategy sheet & switching codec + decoder notifies parent
+      await tester.tap(find.text('HEVC 硬解'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('JPEG'));
+      await tester.pump();
+      expect(savedCodec, 'jpeg');
+
+      await tester.tap(find.text('硬解优先'));
+      await tester.pump();
+      expect(savedDecoder, 'auto');
+
+      // RemoteDevice JSON roundtrip preserves all 6 HUD preference fields
+      final dev = RemoteDevice(
+        id: 'dev-1',
+        deviceId: '100-200-300',
+        address: '192.168.1.10:21116',
+        preferredFps: 60,
+        preferredWidth: 2560,
+        preferredQuality: 90,
+        preferredCodec: 'jpeg',
+        preferredDecoderMode: 'software',
+        preferredNativePixelMode: true,
+      );
+      final restored = RemoteDevice.fromJson(dev.toJson());
+      expect(restored.preferredFps, 60);
+      expect(restored.preferredWidth, 2560);
+      expect(restored.preferredQuality, 90);
+      expect(restored.preferredCodec, 'jpeg');
+      expect(restored.preferredDecoderMode, 'software');
+      expect(restored.preferredNativePixelMode, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

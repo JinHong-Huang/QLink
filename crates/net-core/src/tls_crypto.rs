@@ -32,7 +32,7 @@ pub fn build_transport_config() -> Arc<TransportConfig> {
 
     // Generous stream concurrency for Desktop + File + SSH + multiple TCP tunnels.
     cfg.max_concurrent_bidi_streams(VarInt::from_u32(256));
-    cfg.max_concurrent_uni_streams(VarInt::from_u32(256));
+    cfg.max_concurrent_uni_streams(VarInt::from_u32(512));
     cfg.stream_receive_window(VarInt::from_u32(8 * 1024 * 1024));
     cfg.receive_window(VarInt::from_u32(32 * 1024 * 1024));
     cfg.send_window(32 * 1024 * 1024);

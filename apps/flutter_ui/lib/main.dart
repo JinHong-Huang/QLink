@@ -208,6 +208,9 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
   int _controlFps = 0; // 0 = Auto
   int _controlWidth = -1; // -1 = Auto
   int _controlQuality = 0; // 0 = Auto
+  String _controlCodec = 'auto';
+  String _controlDecoderMode = 'auto';
+  bool _controlNativePixelMode = false;
 
   // Presentation state
   PresentMode _presentMode = PresentMode.windowed;
@@ -254,12 +257,44 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
             );
           });
         },
-        onRemoteControlState: (instanceKey, state, {error, fps, width, quality}) {
+        onRemoteControlState: (
+          instanceKey,
+          state, {
+          error,
+          fps,
+          width,
+          quality,
+          codec,
+          decoderMode,
+          nativePixelMode,
+        }) {
           if (!mounted) return;
-          if (state == 'telemetry') {
+          if (state == 'telemetry' || state == 'prefs') {
             if (fps != null) _controlFps = fps;
             if (width != null) _controlWidth = width;
             if (quality != null) _controlQuality = quality;
+            if (codec != null && codec.isNotEmpty) _controlCodec = codec;
+            if (decoderMode != null && decoderMode.isNotEmpty) {
+              _controlDecoderMode = decoderMode;
+            }
+            if (nativePixelMode != null) {
+              _controlNativePixelMode = nativePixelMode;
+            }
+            final prefTarget = _controllingTarget ??
+                (instanceKey.startsWith('remote_desktop:')
+                    ? instanceKey.substring('remote_desktop:'.length)
+                    : '');
+            if (prefTarget.isNotEmpty) {
+              _deviceStore.updateControlPreferences(
+                target: prefTarget,
+                fps: fps,
+                width: width,
+                quality: quality,
+                codec: codec,
+                decoderMode: decoderMode,
+                nativePixelMode: nativePixelMode,
+              );
+            }
             return;
           }
           if (instanceKey != _activeControlInstanceKey) return;
@@ -1280,6 +1315,7 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
         _consoleLog = 'Opening Flutter self-rendered remote view for $target ...';
       });
       try {
+        final savedInit = _deviceStore.findMatch(address: target, deviceId: target);
         final session = await AndroidRemoteController.startRemoteControl(
           target: target,
           pin: pin,
@@ -1287,9 +1323,9 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
           lanHint: _activeLanHint,
           plaintext: plain,
           settings: _settings,
-          fps: _controlFps,
-          quality: _controlQuality,
-          width: _controlWidth,
+          fps: savedInit?.preferredFps ?? _controlFps,
+          quality: savedInit?.preferredQuality ?? _controlQuality,
+          width: savedInit?.preferredWidth ?? _controlWidth,
         );
         void onMeta() {
           final meta = session.peerMeta.value;
@@ -1319,16 +1355,49 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
         }
         setState(() => _controlLaunching = false);
         final saved = _deviceStore.findMatch(address: target, deviceId: target);
+        final initFps = saved?.preferredFps ?? _controlFps;
+        final initWidth = saved?.preferredWidth ?? _controlWidth;
+        final initQuality = saved?.preferredQuality ?? _controlQuality;
+        final initCodec = saved?.preferredCodec ?? _controlCodec;
+        final initDecoderMode = saved?.preferredDecoderMode ?? _controlDecoderMode;
         await Navigator.of(context).push<void>(
           MaterialPageRoute(
             builder: (_) => RemoteDesktopPage(
               session: session,
               title: saved?.displayTitle ?? target,
               initialPeerOs: saved?.osType ?? '',
-              initialFps: _controlFps,
-              initialWidth: _controlWidth,
-              initialQuality: _controlQuality,
+              initialFps: initFps,
+              initialWidth: initWidth,
+              initialQuality: initQuality,
+              initialCodec: initCodec,
+              initialDecoderMode: initDecoderMode,
               desktopMode: false,
+              onPreferencesChanged: ({
+                fps,
+                width,
+                quality,
+                codec,
+                decoderMode,
+                nativePixelMode,
+              }) {
+                if (fps != null) _controlFps = fps;
+                if (width != null) _controlWidth = width;
+                if (quality != null) _controlQuality = quality;
+                if (codec != null) _controlCodec = codec;
+                if (decoderMode != null) _controlDecoderMode = decoderMode;
+                if (nativePixelMode != null) {
+                  _controlNativePixelMode = nativePixelMode;
+                }
+                _deviceStore.updateControlPreferences(
+                  target: target,
+                  fps: fps,
+                  width: width,
+                  quality: quality,
+                  codec: codec,
+                  decoderMode: decoderMode,
+                  nativePixelMode: nativePixelMode,
+                );
+              },
             ),
           ),
         );
@@ -1411,9 +1480,13 @@ class _QlinkShellState extends State<QlinkShell> with WidgetsBindingObserver {
       title: windowTitle,
       width: w,
       height: h,
-      initialFps: _controlFps,
-      initialWidth: _controlWidth,
-      initialQuality: _controlQuality,
+      initialFps: saved?.preferredFps ?? _controlFps,
+      initialWidth: saved?.preferredWidth ?? _controlWidth,
+      initialQuality: saved?.preferredQuality ?? _controlQuality,
+      initialCodec: saved?.preferredCodec ?? _controlCodec,
+      initialDecoderMode: saved?.preferredDecoderMode ?? _controlDecoderMode,
+      initialNativePixelMode:
+          saved?.preferredNativePixelMode ?? _controlNativePixelMode,
     );
 
     setState(() {

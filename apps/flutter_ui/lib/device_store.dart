@@ -55,6 +55,14 @@ class RemoteDevice {
   DateTime? lastConnectedAt;
   String? lastError;
 
+  // Persisted per-device remote control HUD preferences
+  int preferredFps;
+  int preferredWidth;
+  int preferredQuality;
+  String preferredCodec;
+  String preferredDecoderMode;
+  bool preferredNativePixelMode;
+
   RemoteDevice({
     required this.id,
     this.deviceId = '',
@@ -81,6 +89,12 @@ class RemoteDevice {
     this.lastCheckedAt,
     this.lastConnectedAt,
     this.lastError,
+    this.preferredFps = 0,
+    this.preferredWidth = -1,
+    this.preferredQuality = 0,
+    this.preferredCodec = 'auto',
+    this.preferredDecoderMode = 'auto',
+    this.preferredNativePixelMode = false,
   });
 
   /// True when a full 256-bit (64-hex) SHA-256 certificate fingerprint is pinned.
@@ -186,6 +200,12 @@ class RemoteDevice {
     'throughput_mbps': throughputMbps,
     'last_checked_at': lastCheckedAt?.toIso8601String(),
     'last_connected_at': lastConnectedAt?.toIso8601String(),
+    'preferred_fps': preferredFps,
+    'preferred_width': preferredWidth,
+    'preferred_quality': preferredQuality,
+    'preferred_codec': preferredCodec,
+    'preferred_decoder_mode': preferredDecoderMode,
+    'preferred_native_pixel_mode': preferredNativePixelMode,
   };
 
   factory RemoteDevice.fromJson(Map<String, dynamic> m) {
@@ -221,6 +241,18 @@ class RemoteDevice {
       throughputMbps: (m['throughput_mbps'] as num?)?.toDouble(),
       lastCheckedAt: _parseDate(m['last_checked_at']),
       lastConnectedAt: _parseDate(m['last_connected_at']),
+      preferredFps: (m['preferred_fps'] as num?)?.toInt() ?? 0,
+      preferredWidth: (m['preferred_width'] as num?)?.toInt() ?? -1,
+      preferredQuality: (m['preferred_quality'] as num?)?.toInt() ?? 0,
+      preferredCodec:
+          (m['preferred_codec'] ?? 'auto').toString().trim().isEmpty
+              ? 'auto'
+              : (m['preferred_codec'] ?? 'auto').toString().trim(),
+      preferredDecoderMode:
+          (m['preferred_decoder_mode'] ?? 'auto').toString().trim().isEmpty
+              ? 'auto'
+              : (m['preferred_decoder_mode'] ?? 'auto').toString().trim(),
+      preferredNativePixelMode: m['preferred_native_pixel_mode'] == true,
     );
   }
 
@@ -441,5 +473,50 @@ class DeviceStore {
   void removeById(String id) {
     devices.removeWhere((d) => d.id == id);
     save();
+  }
+
+  /// Persist per-device remote control HUD preferences (`devices.json`).
+  bool updateControlPreferences({
+    required String target,
+    int? fps,
+    int? width,
+    int? quality,
+    String? codec,
+    String? decoderMode,
+    bool? nativePixelMode,
+  }) {
+    final dev = findMatch(address: target, deviceId: target);
+    if (dev == null) return false;
+    bool changed = false;
+    if (fps != null && dev.preferredFps != fps) {
+      dev.preferredFps = fps;
+      changed = true;
+    }
+    if (width != null && dev.preferredWidth != width) {
+      dev.preferredWidth = width;
+      changed = true;
+    }
+    if (quality != null && dev.preferredQuality != quality) {
+      dev.preferredQuality = quality;
+      changed = true;
+    }
+    if (codec != null && codec.trim().isNotEmpty && dev.preferredCodec != codec.trim()) {
+      dev.preferredCodec = codec.trim();
+      changed = true;
+    }
+    if (decoderMode != null &&
+        decoderMode.trim().isNotEmpty &&
+        dev.preferredDecoderMode != decoderMode.trim()) {
+      dev.preferredDecoderMode = decoderMode.trim();
+      changed = true;
+    }
+    if (nativePixelMode != null && dev.preferredNativePixelMode != nativePixelMode) {
+      dev.preferredNativePixelMode = nativePixelMode;
+      changed = true;
+    }
+    if (changed) {
+      save();
+    }
+    return changed;
   }
 }
